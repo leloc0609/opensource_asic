@@ -1,0 +1,665 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RV32E instruction stepper</title>
+<meta name="claude:search" content="An interactive step-through of a small multi-cycle RV32E RISC-V CPU. Pick an instruction such as add, lw, beq or jal and step state by state through fetch, register read, execute, shift, branch and memory, with the active datapath blocks and wires highlighted. Shows the instruction's bit fields, register values, cycle counts and the state of the GPIO, UART and timer peripherals, including a UART write that stalls the CPU. A CPU datapath visualizer for learning computer architecture.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e0e0e);--ink:light-dark(#111,#f2f2f2);--mute:light-dark(#767676,#8c8c8c);--line:light-dark(#cfcfcf,#3a3a3a);--panel:light-dark(#f3f3f3,#1a1a1a);--red:#e4002b;--redbg:light-dark(#fde4e9,#3d0812);--redink:light-dark(#b8001f,#ff5a78)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 Archivo,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(20px,3vw,40px);padding-left:max(4vw,16px);padding-right:max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+header{border-top:8px solid var(--ink)}
+h1{font-size:clamp(32px,4.5vw,48px);line-height:1.05;font-weight:800;font-stretch:112%;margin:0 0 8px}
+h2{font-size:18px;font-weight:800;font-stretch:112%;margin:0 0 10px}
+p{margin:0 0 8px;max-width:70ch}
+.sub{color:var(--mute)}
+.small{font-size:14px;color:var(--mute)}
+code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.92em}
+.pick{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:14px 24px;margin-top:18px}
+.grp h3{font-size:14px;font-weight:600;color:var(--mute);margin:0 0 6px}
+.grp div{display:flex;flex-wrap:wrap;gap:6px}
+button{font:inherit;font-size:15px;min-height:44px;padding:8px 14px;border:1.5px solid var(--ink);background:var(--bg);color:var(--ink);border-radius:4px;cursor:pointer}
+button:hover{background:var(--panel)}
+button:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+button[disabled]{opacity:.35;cursor:default}
+.chip{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:14px;min-height:40px;padding:6px 10px;border-color:var(--line)}
+.chip[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.main{display:grid;grid-template-columns:minmax(0,1.85fr) minmax(0,1fr);gap:28px;align-items:start}
+@media(max-width:980px){.main{grid-template-columns:minmax(0,1fr)}}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}
+.bar .pos{margin-left:auto;font-weight:600}
+.now{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 14px;margin-bottom:6px}
+.now .st{background:var(--red);color:#fff;font-weight:800;font-stretch:112%;padding:2px 10px;border-radius:3px;font-size:18px}
+.now .asm{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:20px;font-weight:600}
+#txt{font-size:16px;min-height:5.2em;max-width:none}
+#txt b{color:var(--redink)}
+figure{margin:0;border-top:3px solid var(--ink);padding-top:10px}
+.svgw{overflow-x:auto}
+svg{display:block;width:100%;height:auto;min-width:560px}
+svg text{font-family:Archivo,system-ui,sans-serif}
+.blk rect,.blk polygon{fill:var(--panel);stroke:var(--line);stroke-width:1.5}
+.blk.x rect{fill:none;stroke-dasharray:5 4}
+.blk text{fill:var(--mute);font-size:14px;text-anchor:middle}
+.blk text.lb{font-weight:700}
+.blk text.v{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}
+.blk.on rect,.blk.on polygon{fill:var(--redbg);stroke:var(--red);stroke-width:2.5}
+.blk.on text{fill:var(--ink)}
+.wr{fill:none;stroke:var(--line);stroke-width:2;marker-end:url(#ah)}
+.wr.on{stroke:var(--red);stroke-width:3.2;marker-end:url(#ahr)}
+.wr.nm{marker-end:none}
+.wl{fill:var(--mute);font-size:12px}
+.wl.on{fill:var(--redink);font-weight:700}
+.chipb{fill:none;stroke:var(--line);stroke-dasharray:8 6}
+#ah path{fill:var(--line)}#ahr path{fill:var(--red)}
+figcaption{font-size:14px;color:var(--mute);margin-top:6px}
+aside section{border-top:3px solid var(--ink);padding-top:10px;margin-bottom:22px}
+.fsm{display:flex;flex-wrap:wrap;gap:4px}
+.fsm span{font-size:13px;font-weight:700;padding:4px 8px;border:1.5px solid var(--line);border-radius:3px;color:var(--mute)}
+.fsm span.used{border-color:var(--ink);color:var(--ink)}
+.fsm span.cur{background:var(--red);border-color:var(--red);color:#fff}
+.enc{display:flex;gap:2px}
+.enc div{flex-basis:0;text-align:center;border-top:4px solid var(--line);padding-top:4px}
+.enc div.reg{border-color:var(--red)}
+.enc div.op{border-color:var(--ink)}
+.enc .bits{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;word-break:break-all;line-height:1.25}
+.enc .nm{font-size:13px;color:var(--mute);line-height:1.2;margin-top:2px}
+.enc .mean{font-size:13px;font-weight:700;line-height:1.2}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:2px 14px;font-size:15px}
+.kv dt{color:var(--mute)}
+.kv dd{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.rg{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 16px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:14px}
+.rg div{display:flex;justify-content:space-between;padding:1px 4px;border-radius:2px}
+.rg div span:first-child{color:var(--mute)}
+.rg div.hit{background:var(--red);color:#fff}
+.rg div.hit span:first-child{color:#fff}
+.tl{display:flex;gap:3px;margin-top:8px}
+.tl div{min-width:44px;padding:6px 6px;background:var(--panel);font-size:13px;font-weight:700;border-radius:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
+.tl div small{display:block;font-weight:400;color:var(--mute)}
+.tl div.cur{background:var(--red);color:#fff}
+.tl div.cur small{color:#fff}
+.tot{display:flex;flex-wrap:wrap;gap:4px 28px;align-items:baseline;margin-top:10px}
+.tot b{font-size:30px;font-weight:800;font-stretch:112%}
+@media (prefers-reduced-motion:no-preference){.wr,.blk rect,.blk polygon{transition:stroke .2s,fill .2s}}
+</style>
+</head>
+<body>
+<header class="band">
+  <div class="wrap">
+    <h1>RV32E instruction stepper</h1>
+    <p class="sub">The multi-cycle core in <code>tt_um_leloc0609_rv32</code>. Pick an instruction, then step through it one control state at a time. The highlighted blocks and wires are the parts of the datapath doing work in that state.</p>
+    <p class="small">Sample starting values: PC = 0x40, x1 = 20, x2 = 0x0100_0000 (PSRAM A), x5 = 7, x6 = 0x100, x7 = −64, x8 = 0x41 ('A'), x10 = 0x8000_0000 (I/O base), RAM[0x0100_0008] = 0xDEADBEEF, ui_in = 0x5A, UART holding a received 'h' (0x68), TIMER = 5000 when the instruction starts.</p>
+    <p class="small">Not shown as a step: while reset is held, the chip turns all SPI pins into inputs so the demo board can program the flash. That happens before the first instruction.</p>
+    <div class="pick" id="pick"></div>
+  </div>
+</header>
+
+<main class="band" style="padding-top:0">
+  <div class="wrap main">
+    <div>
+      <div class="bar">
+        <button id="prev" aria-label="Previous step">◀ Prev</button>
+        <button id="next" aria-label="Next step">Next ▶</button>
+        <button id="play">Play</button>
+        <button id="restart">Restart</button>
+        <span class="pos" id="pos"></span>
+      </div>
+      <div class="now"><span class="st" id="st"></span><span class="asm" id="asm"></span></div>
+      <p class="small" id="note"></p>
+      <p id="txt"></p>
+      <figure>
+        <div class="svgw"><svg id="dp" viewBox="0 0 1000 680" role="img" aria-label="Datapath of the RV32E core with the blocks and wires used in the current step highlighted"></svg></div>
+        <figcaption>Red = active in this step. Arrow keys also step. The SPI flash, PSRAM and pins sit outside the dashed chip edge.</figcaption>
+      </figure>
+      <section style="margin-top:22px">
+        <h2>Where the clock cycles go</h2>
+        <div class="tl" id="tl"></div>
+        <div class="tot" id="tot"></div>
+      </section>
+    </div>
+    <aside>
+      <section>
+        <h2>Control state machine</h2>
+        <div class="fsm" id="fsm"></div>
+        <p class="small" style="margin-top:6px">Bold = states this instruction visits. Red = now.</p>
+      </section>
+      <section>
+        <h2>Instruction encoding</h2>
+        <p class="mono" id="hex" style="margin-bottom:6px"></p>
+        <div class="enc" id="enc"></div>
+        <p class="small" id="immv" style="margin-top:8px"></p>
+      </section>
+      <section>
+        <h2>Core registers after this step</h2>
+        <dl class="kv" id="lat"></dl>
+      </section>
+      <section>
+        <h2>Peripherals after this step</h2>
+        <dl class="kv" id="per"></dl>
+      </section>
+      <section>
+        <h2>Register file x0–x15</h2>
+        <div class="rg" id="rg"></div>
+      </section>
+    </aside>
+  </div>
+</main>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const h8 = v => '0x' + (v >>> 0).toString(16).padStart(8, '0');
+const fmt = v => { const s = v | 0; return (s > -10000 && s < 10000) ? String(s) : h8(v); };
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+// ---------- sample machine state ----------
+const P0 = 0x40;
+const R0 = new Array(16).fill(0);
+R0[1] = 20; R0[2] = 0x01000000; R0[5] = 7; R0[6] = 0x100; R0[7] = 0xFFFFFFC0; R0[8] = 0x41; R0[10] = 0x80000000;
+const UI_IN = 0x5A;
+const T0 = 5000;          // sample TIMER value when the instruction starts
+const DIV0 = 260;         // UART_DIV reset value: 30 MHz / 115200 baud
+const RX0 = 0x68;         // sample byte waiting in the UART receiver ('h')
+const IO_NAMES = ['GPIO_OUT', 'GPIO_IN', 'UART_DATA', 'UART_STATUS', 'UART_DIV', 'TIMER', '(unused)', '(unused)'];
+const RAM0 = {0x01000008: 0xEF, 0x01000009: 0xBE, 0x0100000A: 0xAD, 0x0100000B: 0xDE};
+
+// ---------- encoders ----------
+const R = (f7, rs2, rs1, f3, rd, op) => ((f7 << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | op) >>> 0;
+const I = (imm, rs1, f3, rd, op) => (((imm & 0xfff) << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | op) >>> 0;
+const S = (imm, rs2, rs1, f3, op) => ((((imm >> 5) & 0x7f) << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | ((imm & 31) << 7) | op) >>> 0;
+const B = (imm, rs2, rs1, f3) => ((((imm >> 12) & 1) << 31) | (((imm >> 5) & 63) << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | (((imm >> 1) & 15) << 8) | (((imm >> 11) & 1) << 7) | 0x63) >>> 0;
+const U = (imm20, rd, op) => ((imm20 << 12) | (rd << 7) | op) >>> 0;
+const J = (imm, rd) => ((((imm >> 20) & 1) << 31) | (((imm >> 1) & 1023) << 21) | (((imm >> 11) & 1) << 20) | (((imm >> 12) & 255) << 12) | (rd << 7) | 0x6f) >>> 0;
+
+const PRESETS = [
+  {g:'Register ALU', a:'add x3, x1, x5', w:R(0,5,1,0,3,0x33), f:'R', n:'Register–register: both operands come from the register file.'},
+  {g:'Register ALU', a:'sub x3, x1, x5', w:R(0x20,5,1,0,3,0x33), f:'R', n:'Same adder as add: B is inverted and 1 is added (two’s complement).'},
+  {g:'Register ALU', a:'slt x3, x5, x1', w:R(0,1,5,2,3,0x33), f:'R', n:'Comparison reuses the subtraction; only the sign and carry logic is new.'},
+  {g:'Register ALU', a:'xor x3, x1, x5', w:R(0,5,1,4,3,0x33), f:'R', n:'Logic operations skip the adder; the ALU selects the logic result.'},
+  {g:'Immediate', a:'addi x3, x1, -5', w:I(-5,1,0,3,0x13), f:'I', n:'Mux B picks the sign-extended 12-bit constant instead of register B.'},
+  {g:'Immediate', a:'andi x3, x1, 12', w:I(12,1,7,3,0x13), f:'I', n:'Immediate logic operation: 20 AND 12 = 4.'},
+  {g:'Upper immediate', a:'lui x3, 0x12345', w:U(0x12345,3,0x37), f:'U', n:'Nothing to compute: the write-back mux takes the immediate directly.'},
+  {g:'Upper immediate', a:'auipc x3, 0x1', w:U(1,3,0x17), f:'U', n:'Mux A picks PC instead of A, giving a PC-relative value.'},
+  {g:'Jump', a:'jal x1, +16', w:J(16,1), f:'J', n:'One cycle does two jobs: rd ← PC+4 (incrementer) and PC ← PC+imm (adder).'},
+  {g:'Jump', a:'jalr x1, 8(x6)', w:I(8,6,0,1,0x67), f:'I', n:'Like jal, but the target is register + immediate with bit 0 cleared. Used to return from functions.'},
+  {g:'Branch', a:'beq x1, x1, +12', w:B(12,1,1,0), f:'B', n:'Taken branch: the single adder compares first, then needs a second step for the target.'},
+  {g:'Branch', a:'bne x1, x1, +12', w:B(12,1,1,1), f:'B', n:'Not taken: compare only, then PC ← PC+4. No extra cycle.'},
+  {g:'Branch', a:'blt x7, x5, -8', w:B(-8,5,7,4), f:'B', n:'Signed compare: x7 = −64 is less than 7, although 0xFFFFFFC0 is larger as an unsigned number.'},
+  {g:'Load / store', a:'lw x4, 8(x2)', w:I(8,2,2,4,0x03), f:'I', n:'EXEC computes the address; MEM does a 4-byte SPI read from PSRAM A.'},
+  {g:'Load / store', a:'lb x4, 8(x2)', w:I(8,2,0,4,0x03), f:'I', n:'Only 1 byte is read (fewer SPI clocks); load extend copies bit 7 upwards.'},
+  {g:'Load / store', a:'sw x1, 12(x2)', w:S(12,1,2,2,0x23), f:'S', n:'Store: SPI command 0x02 writes B to PSRAM, lowest byte first.'},
+  {g:'Peripherals', a:'sw x5, 0(x10)', w:S(0,5,10,2,0x23), f:'S', n:'GPIO_OUT: address bit 31 = 1 selects I/O, so the store takes 1 cycle. Pin uo_out[4] stays the UART TX line.'},
+  {g:'Peripherals', a:'lw x4, 4(x10)', w:I(4,10,2,4,0x03), f:'I', n:'GPIO_IN: reads ui_in (sample value 0x5A) through the 2-flop synchroniser.'},
+  {g:'Peripherals', a:'sw x8, 8(x10)', w:S(8,8,10,2,0x23), f:'S', n:'UART_DATA write: sends \u2019A\u2019. The transmitter is idle, so the store finishes in 1 cycle and the byte goes out in the background.'},
+  {g:'Peripherals', a:'sw x8, 8(x10) · TX busy', w:S(8,8,10,2,0x23), f:'S', busy:1500, n:'Same store, but the previous byte still has 1500 clocks to go. The UART holds mem_done low and the CPU simply waits.'},
+  {g:'Peripherals', a:'lw x4, 12(x10)', w:I(12,10,2,4,0x03), f:'I', n:'UART_STATUS: bit 0 = TX busy, bit 1 = a received byte is waiting.'},
+  {g:'Peripherals', a:'lw x4, 8(x10)', w:I(8,10,2,4,0x03), f:'I', n:'UART_DATA read: returns the received byte and clears RX_VALID in the same cycle.'},
+  {g:'Peripherals', a:'lw x4, 20(x10)', w:I(20,10,2,4,0x03), f:'I', n:'TIMER read: the counter has been counting every clock, including all the fetch cycles.'},
+  {g:'Peripherals', a:'sw x0, 20(x10)', w:S(20,0,10,2,0x23), f:'S', n:'TIMER write: x0 = 0 restarts the counter, e.g. before measuring something.'},
+  {g:'Shift', a:'slli x3, x5, 3', w:I(3,5,1,3,0x13), f:'Ish', n:'Serial shifter: A moves 1 bit per cycle while cnt counts down.'},
+  {g:'Shift', a:'srai x3, x7, 2', w:I(0x400 | 2,7,5,3,0x13), f:'Ish', n:'Arithmetic right shift copies the sign bit: −64 >> 2 = −16.'},
+  {g:'System', a:'ecall', w:0x00000073, f:'I', n:'SYSTEM instructions halt this core until reset (no traps or CSRs).'},
+];
+
+// ---------- decoder (mirrors rv_core.v) ----------
+function decode(w) {
+  return {
+    o5: (w >> 2) & 31, rd: (w >> 7) & 31, f3: (w >> 12) & 7, rs1: (w >> 15) & 31, rs2: (w >> 20) & 31, f7: w >>> 25,
+    ii: w >> 20,
+    is: ((w >> 25) << 5) | ((w >> 7) & 31),
+    ib: ((w >> 31) << 12) | (((w >> 7) & 1) << 11) | (((w >> 25) & 63) << 5) | (((w >> 8) & 15) << 1),
+    iu: (w & 0xfffff000) >>> 0,
+    ij: ((w >> 31) << 20) | (((w >> 12) & 255) << 12) | (((w >> 20) & 1) << 11) | (((w >> 21) & 1023) << 1),
+  };
+}
+
+const NEXT4 = ['pc','w_pc_inc','inc','w_inc_npc','npc','w_npc_pc'];
+const adder = (x, y, sub) => {
+  const yy = sub ? (~y >>> 0) : (y >>> 0);
+  const s = (x >>> 0) + yy + (sub ? 1 : 0);
+  return {sum: s >>> 0, carry: s > 0xffffffff};
+};
+
+// ---------- cycle-level model ----------
+function simulate(p) {
+  const w = p.w, d = decode(w), steps = [], reg = R0.slice(), ram = {...RAM0};
+  let pc = P0, ir = null, a = null, b = null, cnt = null, gpio = 0;
+  const rx = i => (i & 15) ? reg[i & 15] >>> 0 : 0;
+  const rn = i => 'x' + (i & 15);
+  const wr = (i, v) => { if (i & 15) reg[i & 15] = v >>> 0; };
+  // Peripheral state. Times are absolute clock counts since the instruction began.
+  const io = {txEnd: p.busy ? 133 + p.busy : 0, rxValid: true, rxData: RX0, div: DIV0, tbase: T0};
+  const elapsed = () => steps.reduce((t, x) => t + x.c, 0);
+  const push = (s, c, on, txt, v = {}, hit = null, kind = null) => {
+    const C = elapsed() + c;
+    steps.push({s, c, on, txt, v, hit, kind, L: {pc, ir, a, b, cnt, gpio,
+      io: {txLeft: Math.max(0, io.txEnd - C), rxValid: io.rxValid, rxData: io.rxData, div: io.div, timer: (io.tbase + C) >>> 0}},
+      reg: reg.slice()});
+  };
+  const usesRs1 = !['U','J'].includes(p.f), usesRs2 = ['R','S','B'].includes(p.f);
+
+  // FETCH
+  const pc0 = pc;
+  ir = w;
+  push('FETCH', 130, ['pc','w_pc_amux','amux','w_amux_bus','w_bus','w_bus_spi','spi','w_spi_pmod','pmod','w_bus_ir','ir'],
+    `The address mux picks <b>PC = ${h8(pc0)}</b>. Bit 31 is 0, so the request goes to <b>spi_mem</b>; bits 25:24 are 00, so it pulls <b>CS0 (flash)</b> low. It sends command 0x03 and the 24-bit address, then clocks in 4 bytes: 64 bits × 2 clocks + 2 = <b>130 cycles</b>. The word lands in <b>IR = ${h8(w)}</b>.`,
+    {amux: 'pc', spi: ['CS0 flash', 'read 4 bytes'], pmod: '0x03 + addr → 4 bytes', ir: h8(w)}, null, 'spi');
+
+  // RS1
+  a = rx(d.rs1);
+  push('RS1', 1, ['ir','w_ir_rf','rf','w_rf_a','ra'],
+    usesRs1
+      ? `IR bits 19:15 = ${d.rs1}, so the register file’s single read port reads <b>${rn(d.rs1)}</b>${(d.rs1 & 15) === 0 ? ' (x0 always reads 0)' : ''} into <b>A = ${fmt(a)}</b>.`
+      : `This format has no rs1: bits 19:15 belong to the immediate. The read still happens (A = ${fmt(a)}) and is simply ignored. That is simpler than adding logic to skip it.`,
+    {rf: 'read ' + rn(d.rs1), ra: fmt(a)});
+
+  // RS2
+  b = rx(d.rs2);
+  push('RS2', 1, ['ir','w_ir_rf','rf','w_rf_b','rb'],
+    usesRs2
+      ? `IR bits 24:20 = ${d.rs2}, so the same read port now reads <b>${rn(d.rs2)}</b> into <b>B = ${fmt(b)}</b>. One port used twice is half the multiplexer of two ports.`
+      : `This format has no rs2: bits 24:20 belong to the immediate. The read is harmless (B = ${fmt(b)}) and the value is not used.`,
+    {rf: 'read ' + rn(d.rs2), rb: fmt(b)});
+
+  // EXEC
+  const f3 = d.f3, o5 = d.o5, npc = (pc + 4) >>> 0;
+  const isOp = o5 === 0x0C, isImm = o5 === 0x04;
+
+  if ((isOp || isImm) && (f3 & 3) === 1) {
+    // shifts
+    const opB = isOp ? b : (d.ii >>> 0);
+    cnt = opB & 31;
+    push('EXEC', 1, ['ra', isOp ? 'rb' : 'dec', isOp ? 'w_b_mxb' : 'w_imm_mxb', 'mxb'],
+      `Shift instruction: no result yet. <b>cnt ← ${cnt}</b> (the low 5 bits of ${isOp ? 'B' : 'the immediate'}), then go to the SHIFT state. A stays as the value to shift.`,
+      {mxb: isOp ? 'B' : 'imm', dec: 'shamt ' + cnt});
+    const right = f3 === 5, arith = right && ((w >>> 30) & 1);
+    while (cnt > 0) {
+      a = right ? (arith ? (a | 0) >> 1 : a >>> 1) >>> 0 : (a << 1) >>> 0;
+      cnt--;
+      push('SHIFT', 1, ['ra'],
+        `A shifts ${right ? 'right' : 'left'} by one bit${arith ? ', copying the sign bit in at the top' : ''}: <b>A = ${fmt(a)}</b> (${h8(a)}). cnt counts down to ${cnt}.`,
+        {ra: [fmt(a), 'cnt ' + cnt]});
+    }
+    wr(d.rd, a); pc = npc;
+    push('SHIFT', 1, ['ra','w_a_wb','wb','w_wb_rf','rf', ...NEXT4],
+      `cnt = 0, so the shift is done. The write-back mux selects A, giving <b>${rn(d.rd)} = ${fmt(a)}</b>. PC ← PC + 4 = ${h8(pc)}.`,
+      {wb: 'A', rf: rn(d.rd) + ' ← ' + fmt(a), inc: h8(npc), npc: 'pc+4'}, d.rd & 15);
+  } else if (isOp || isImm) {
+    const opB = isOp ? b : (d.ii >>> 0);
+    const sub = f3 === 2 || f3 === 3 || (isOp && f3 === 0 && (d.f7 & 0x20) !== 0);
+    const r = adder(a, opB, sub);
+    const ltu = !r.carry;
+    const lt = ((a >>> 31) !== (opB >>> 31)) ? (a >>> 31) === 1 : (r.sum >>> 31) === 1;
+    const res = [r.sum, 0, lt ? 1 : 0, ltu ? 1 : 0, (a ^ opB) >>> 0, 0, (a | opB) >>> 0, (a & opB) >>> 0][f3] >>> 0;
+    const bn = isOp ? 'B' : 'imm';
+    const opn = {0: sub ? `A − ${bn}` : `A + ${bn}`, 2: `A − ${bn} → signed <`, 3: `A − ${bn} → unsigned <`, 4: `A xor ${bn}`, 6: `A or ${bn}`, 7: `A and ${bn}`}[f3];
+    const how = {0: sub ? `adds A and the inverted ${bn} plus 1` : `adds A and ${bn}`,
+      2: `subtracts and checks the signed result: ${fmt(a)} < ${fmt(opB)} is ${lt}`,
+      3: `subtracts and checks the carry: ${h8(a)} < ${h8(opB)} unsigned is ${ltu}`,
+      4: 'XORs the operands bit by bit', 6: 'ORs the operands bit by bit', 7: 'ANDs the operands bit by bit'}[f3];
+    wr(d.rd, res); pc = npc;
+    push('EXEC', 1, ['ra','w_a_mxa','mxa', isOp ? 'rb' : 'dec', isOp ? 'w_b_mxb' : 'w_imm_mxb','mxb','w_mxa_alu','w_mxb_alu','alu','w_res_wb','wb','w_wb_rf','rf', ...NEXT4],
+      `Mux A picks <b>A = ${fmt(a)}</b>; mux B picks <b>${isOp ? 'B = ' + fmt(opB) : 'the immediate ' + fmt(opB)}</b>. The ALU ${how}. The write-back mux takes the ALU result: <b>${rn(d.rd)} = ${fmt(res)}</b>. In the same clock edge PC ← PC + 4 = ${h8(pc)}.`,
+      {mxa: 'A', mxb: isOp ? 'B' : 'imm', alu: [opn, '= ' + fmt(res)], wb: 'result', rf: rn(d.rd) + ' ← ' + fmt(res), dec: isOp ? undefined : 'imm ' + fmt(opB), inc: h8(npc), npc: 'pc+4'}, d.rd & 15);
+  } else if (o5 === 0x0D) { // LUI
+    wr(d.rd, d.iu); pc = npc;
+    push('EXEC', 1, ['ir','w_ir_dec','dec','w_imm_wb','wb','w_wb_rf','rf', ...NEXT4],
+      `The decoder builds the U-type immediate: the top 20 bits from the instruction, low 12 bits zero. The write-back mux sends it straight to the register file: <b>${rn(d.rd)} = ${h8(d.iu)}</b>. The ALU is idle. PC ← PC + 4.`,
+      {dec: 'imm ' + h8(d.iu), wb: 'imm', rf: rn(d.rd) + ' ← ' + h8(d.iu), inc: h8(npc), npc: 'pc+4'}, d.rd & 15);
+  } else if (o5 === 0x05) { // AUIPC
+    const r = adder(pc, d.iu, false);
+    wr(d.rd, r.sum); pc = npc;
+    push('EXEC', 1, ['pc','w_pc_mxa','mxa','dec','w_imm_mxb','mxb','w_mxa_alu','w_mxb_alu','alu','w_res_wb','wb','w_wb_rf','rf', ...NEXT4],
+      `Mux A picks <b>PC = ${h8(pc0)}</b> instead of A, and mux B picks the immediate <b>${h8(d.iu)}</b>. The adder gives <b>${rn(d.rd)} = ${h8(r.sum)}</b>. PC ← PC + 4.`,
+      {mxa: 'pc', mxb: 'imm', alu: ['pc + imm', '= ' + h8(r.sum)], dec: 'imm ' + h8(d.iu), wb: 'result', rf: rn(d.rd) + ' ← ' + h8(r.sum), inc: h8(npc), npc: 'pc+4'}, d.rd & 15);
+  } else if (o5 === 0x1B || o5 === 0x19) { // JAL / JALR
+    const jal = o5 === 0x1B;
+    const imm = jal ? d.ij : d.ii;
+    const r = adder(jal ? pc : a, imm >>> 0, false);
+    const tgt = jal ? r.sum : (r.sum & ~1) >>> 0;
+    wr(d.rd, npc); pc = tgt;
+    push('EXEC', 1, [jal ? 'pc' : 'ra', jal ? 'w_pc_mxa' : 'w_a_mxa','mxa','dec','w_imm_mxb','mxb','w_mxa_alu','w_mxb_alu','alu','w_sum_npc','npc','w_npc_pc','pc','w_pc_inc','inc','w_inc_wb','wb','w_wb_rf','rf'],
+      `Two things happen in this one cycle. The adder computes the target <b>${jal ? 'PC' : 'A'} + ${fmt(imm)} = ${h8(r.sum)}</b>${jal ? '' : ', and bit 0 is cleared'}; the next-PC mux takes it, so <b>PC ← ${h8(tgt)}</b>. Meanwhile the separate +4 incrementer gives the return address, which the write-back mux sends to <b>${rn(d.rd)} = ${h8(npc)}</b>.`,
+      {mxa: jal ? 'pc' : 'A', mxb: 'imm', alu: [(jal ? 'pc' : 'A') + ' + imm', '= ' + h8(r.sum)], dec: 'imm ' + fmt(imm), npc: 'target', inc: h8(npc), wb: 'pc+4', rf: rn(d.rd) + ' ← ' + h8(npc)}, d.rd & 15);
+  } else if (o5 === 0x18) { // BRANCH
+    const r = adder(a, b, true);
+    const eq = r.sum === 0, ltu = !r.carry;
+    const lt = ((a >>> 31) !== (b >>> 31)) ? (a >>> 31) === 1 : (r.sum >>> 31) === 1;
+    const take = [eq, !eq, false, false, lt, !lt, ltu, !ltu][f3];
+    const cond = ['A = B', 'A ≠ B', '', '', 'A < B (signed)', 'A ≥ B (signed)', 'A < B (unsigned)', 'A ≥ B (unsigned)'][f3];
+    if (!take) pc = npc;
+    push('EXEC', 1, ['ra','w_a_mxa','mxa','rb','w_b_mxb','mxb','w_mxa_alu','w_mxb_alu','alu','w_alu_flag','flag', ...(take ? [] : NEXT4)],
+      `The adder subtracts <b>A − B = ${fmt(a)} − ${fmt(b)}</b>. The flags give zero = ${eq}, signed less = ${lt}, unsigned less = ${ltu}. The condition <b>${cond}</b> is <b>${take}</b>. ` +
+      (take ? 'The branch is taken, but the adder was busy comparing, so the target is computed in the next state.' : `Not taken: PC ← PC + 4 = ${h8(pc)} and the instruction is done.`),
+      {mxa: 'A', mxb: 'B', alu: ['A − B', '= ' + fmt(r.sum)], flag: take ? 'taken' : 'not taken', inc: take ? undefined : h8(npc), npc: take ? undefined : 'pc+4'});
+    if (take) {
+      const t = adder(pc, d.ib >>> 0, false).sum;
+      pc = t;
+      push('BRANCH', 1, ['pc','w_pc_mxa','mxa','dec','w_imm_mxb','mxb','w_mxa_alu','w_mxb_alu','alu','w_sum_npc','npc','w_npc_pc'],
+        `Now the same adder is free. Mux A picks PC, mux B picks the branch offset <b>${fmt(d.ib)}</b>: <b>PC ← ${h8(pc0)} + ${fmt(d.ib)} = ${h8(t)}</b>. One extra cycle instead of a second 32-bit adder.`,
+        {mxa: 'pc', mxb: 'imm', alu: ['pc + imm', '= ' + h8(t)], dec: 'imm ' + fmt(d.ib), npc: 'target'});
+    }
+  } else if (o5 === 0x00 || o5 === 0x08) { // LOAD / STORE
+    const store = o5 === 0x08;
+    const imm = store ? d.is : d.ii;
+    const addr = adder(a, imm >>> 0, false).sum;
+    const base = a;
+    a = addr;
+    push('EXEC', 1, ['ra','w_a_mxa','mxa','dec','w_imm_mxb','mxb','w_mxa_alu','w_mxb_alu','alu','w_sum_a'],
+      `Address calculation: <b>A + ${fmt(imm)} = ${h8(addr)}</b>. The result is stored back into A (A now holds the address), and the core moves to MEM.${store ? ' B still holds the data to store.' : ''}`,
+      {mxa: 'A', mxb: 'imm', alu: ['A + imm', '= ' + h8(addr)], dec: 'imm ' + fmt(imm), ra: h8(addr)});
+    const n = [1, 2, 4, 4][f3 & 3];
+    const ext = raw => f3 === 0 ? (raw << 24 >> 24) >>> 0 : f3 === 1 ? (raw << 16 >> 16) >>> 0 : f3 === 4 ? raw & 0xff : f3 === 5 ? raw & 0xffff : raw >>> 0;
+    if (addr >>> 31) {
+      const r = (addr >>> 2) & 7, rname = IO_NAMES[r];
+      const E = elapsed();                       // clock count when MEM starts
+      const pre = `Address bit 31 = 1, so this is I/O, not SPI. Bits 4:2 = ${r} select <b>${rname}</b>. `;
+      const busOn = ['ra','w_a_amux','amux','w_amux_bus','w_bus','w_bus_gpio','gpio'];
+      const pinsOut = g => [...g.toString(2).padStart(8, '0')].map((c, i) => i === 3 ? 'T' : c).join('');
+      if (store) {
+        let c = 1, txt = '', gv = '', pv;
+        if (r === 0) {
+          gpio = b & 0xff;
+          txt = `GPIO answers in the same cycle: <b>gpio_out ← ${fmt(gpio)}</b>. The pins show <b>uo_out = ${pinsOut(gpio)}</b>, where T is bit 4: it always carries UART TX, so gpio_out bit 4 is not visible on a pin.`;
+          gv = 'gpio_out ← ' + fmt(gpio); pv = 'uo_out = ' + pinsOut(gpio);
+        } else if (r === 2) {
+          const wait = Math.max(0, io.txEnd - E);
+          c = wait + 1;
+          io.txEnd = E + c + 10 * io.div;
+          const ch = b & 0xff, show = ch >= 32 && ch < 127 ? ` ('${String.fromCharCode(ch)}')` : '';
+          txt = (wait
+            ? `The transmitter is still sending the previous byte, so <b>uart_stall</b> holds mem_done low: the CPU sits in MEM for <b>${wait} clocks</b>. When the stop bit ends, the write is accepted. `
+            : 'The transmitter is idle, so the write is accepted at once. ') +
+            `<b>UART ← 0x${ch.toString(16).padStart(2, '0')}${show}</b>. The UART now sends a start bit (uo_out[4] = 0), 8 data bits LSB first and a stop bit: 10 bits × ${io.div} clocks = <b>${10 * io.div} clocks</b> (≈ ${(10 * io.div / 30).toFixed(1)} µs at 30 MHz). The CPU does not wait for that; it carries on while the byte goes out.`;
+          gv = wait ? ['UART stall', 'then send 0x' + ch.toString(16)] : 'UART send 0x' + ch.toString(16);
+          pv = 'uo_out[4] = TX start bit';
+        } else if (r === 4) {
+          io.div = b & 0xffff;
+          txt = `<b>UART_DIV ← ${io.div}</b> clocks per bit.`;
+          gv = 'UART_DIV ← ' + io.div;
+        } else if (r === 5) {
+          io.tbase = (b - (E + 1)) >>> 0;   // TIMER = b right after this clock edge
+          txt = `<b>TIMER ← ${fmt(b)}</b>. Instead of adding 1 on this clock edge, the counter loads the written value, then keeps counting from there.`;
+          gv = 'TIMER ← ' + fmt(b);
+        } else {
+          txt = `${rname} is read-only; the write is ignored.`;
+          gv = 'ignored';
+        }
+        pc = npc;
+        push('MEM', c, [...busOn, ...(pv ? ['w_gpio_pins','pins'] : []), ...NEXT4],
+          pre + txt + ' PC ← PC + 4.',
+          {amux: 'A', gpio: gv, pins: pv, inc: h8(npc), npc: 'pc+4'}, null, c > 1 ? 'uart' : null);
+      } else {
+        let raw = 0, txt = '', gv = '', pv;
+        if (r === 0) { raw = gpio; txt = `gpio_out reads back as ${h8(raw)}.`; gv = 'read gpio_out'; }
+        else if (r === 1) { raw = UI_IN; txt = `The synchronised ui_in pins read <b>${h8(raw)}</b>.`; gv = 'read ui_in'; pv = 'ui_in = 0x' + UI_IN.toString(16); }
+        else if (r === 2) {
+          raw = io.rxData;
+          txt = `The UART returns the received byte <b>0x${raw.toString(16)}</b>${raw >= 32 && raw < 127 ? ` ('${String.fromCharCode(raw)}')` : ''} and, in the same cycle, <b>rx_clear</b> clears RX_VALID so the byte is not read twice.`;
+          io.rxValid = false; gv = ['UART read', 'clear RX_VALID'];
+        } else if (r === 3) {
+          const busy = io.txEnd > E ? 1 : 0;
+          raw = ((io.rxValid ? 1 : 0) << 1) | busy;
+          txt = `Status = <b>0b${raw.toString(2).padStart(2, '0')}</b>: bit 0 TX_BUSY = ${busy}, bit 1 RX_VALID = ${io.rxValid ? 1 : 0}. A program polls this before reading a byte.`;
+          gv = 'read UART_STATUS';
+        } else if (r === 4) { raw = io.div; txt = `UART_DIV = ${raw} clocks per bit.`; gv = 'read UART_DIV'; }
+        else if (r === 5) {
+          raw = (io.tbase + E) >>> 0;
+          txt = `TIMER = <b>${raw}</b>: it was ${T0} when this instruction began and has counted all ${E} clocks since (${E - 3} of them in FETCH).`;
+          gv = 'read TIMER';
+        } else { raw = 0; txt = 'Unused register: reads 0.'; gv = 'read 0'; }
+        const val = ext(raw);
+        wr(d.rd, val); pc = npc;
+        push('MEM', 1, [...(pv ? ['pins','w_gpio_pins'] : []), ...busOn, 'w_bus_ld','ld','w_ld_wb','wb','w_wb_rf','rf', ...NEXT4],
+          pre + txt + ` The I/O block answers in one cycle; load extend passes the value on and the write-back mux writes <b>${rn(d.rd)} = ${fmt(val)}</b>.`,
+          {amux: 'A', gpio: gv, pins: pv, ld: h8(val), wb: 'load', rf: rn(d.rd) + ' ← ' + fmt(val), inc: h8(npc), npc: 'pc+4'}, d.rd & 15);
+      }
+    } else {
+      const sel = (addr >>> 24) & 3;
+      const chip = ['flash (CS0)', 'PSRAM A (CS1)', 'PSRAM B (CS2)', 'PSRAM B (CS2)'][sel];
+      const cyc = 2 + 2 * (32 + 8 * n);
+      if (store && sel === 0) {
+        pc = npc;
+        push('MEM', 1, ['ra','w_a_amux','amux','w_amux_bus','w_bus','w_bus_spi','spi', ...NEXT4],
+          'The flash is read-only, so spi_mem ignores the write and reports done at once.', {amux: 'A', spi: 'ignored'});
+      } else if (store) {
+        const bytes = [];
+        for (let i = 0; i < n; i++) { const by = (b >>> (8 * i)) & 0xff; ram[addr + i] = by; bytes.push('0x' + by.toString(16).padStart(2, '0')); }
+        pc = npc;
+        push('MEM', cyc, ['ra','w_a_amux','amux','w_amux_bus','w_bus','w_bus_spi','spi','w_spi_pmod','pmod','rb', ...NEXT4],
+          `The address mux picks A. Bits 25:24 = ${sel.toString(2).padStart(2, '0')} select <b>${chip}</b>. spi_mem sends command <b>0x02</b>, the address, then ${n} byte${n > 1 ? 's' : ''} of B, lowest byte first: ${bytes.join(', ')}. That is ${32 + 8 * n} bits × 2 clocks + 2 = <b>${cyc} cycles</b>. PC ← PC + 4.`,
+          {amux: 'A', spi: [chip, `write ${n} byte${n > 1 ? 's' : ''}`], pmod: '0x02 + addr + data', inc: h8(npc), npc: 'pc+4'}, null, 'spi');
+      } else {
+        let raw = 0;
+        const bytes = [];
+        for (let i = 0; i < n; i++) { const by = ram[addr + i] ?? 0; raw |= by << (8 * i); bytes.push('0x' + by.toString(16).padStart(2, '0')); }
+        raw >>>= 0;
+        const val = ext(raw);
+        wr(d.rd, val); pc = npc;
+        const signed = f3 === 0 || f3 === 1;
+        push('MEM', cyc, ['ra','w_a_amux','amux','w_amux_bus','w_bus','w_bus_spi','spi','w_spi_pmod','pmod','w_bus_ld','ld','w_ld_wb','wb','w_wb_rf','rf', ...NEXT4],
+          `The address mux picks A. Bits 25:24 = ${sel.toString(2).padStart(2, '0')} select <b>${chip}</b>. spi_mem sends <b>0x03</b> and the address, then reads ${n} byte${n > 1 ? 's' : ''}: ${bytes.join(', ')} (lowest address first, so the word is ${h8(raw)}). ${32 + 8 * n} bits × 2 clocks + 2 = <b>${cyc} cycles</b>. Load extend ${n === 4 ? 'passes the word through' : signed ? 'copies the top bit upwards (sign extension)' : 'fills the upper bits with zeros'}: <b>${rn(d.rd)} = ${h8(val)}</b>${(val | 0) < 0 && n < 4 ? ' (' + (val | 0) + ')' : ''}.`,
+          {amux: 'A', spi: [chip, `read ${n} byte${n > 1 ? 's' : ''}`], pmod: '0x03 + addr → data', ld: h8(val), wb: 'load', rf: rn(d.rd) + ' ← ' + h8(val), inc: h8(npc), npc: 'pc+4'}, d.rd & 15, 'spi');
+      }
+    }
+  } else if (o5 === 0x1C) { // SYSTEM
+    push('EXEC', 1, ['ir'],
+      'The decoder sees a SYSTEM opcode (ECALL/EBREAK). This simple core has no trap handler, so it moves to HALT. PC is not advanced.', {});
+    push('HALT', 0, [], 'The core stays in HALT until rst_n is pulled low. The memory bus and register file are idle.', {});
+  } else {
+    pc = npc;
+    push('EXEC', 1, NEXT4, 'Unknown opcode: executes as a NOP. PC ← PC + 4.', {});
+  }
+  return steps;
+}
+
+// ---------- datapath drawing ----------
+const BLOCKS = [
+  ['npc',40,60,100,50,'next PC','d'],
+  ['pc',40,150,100,50,'PC','r'],
+  ['inc',40,250,100,40,'+4','r'],
+  ['ir',200,150,90,50,'IR','r'],
+  ['dec',340,60,120,50,'decode · imm','r'],
+  ['rf',340,150,120,140,'registers','r'],
+  ['ra',500,150,90,44,'A','r'],
+  ['rb',500,246,90,44,'B','r'],
+  ['mxa',625,140,44,70,'mux','m'],
+  ['mxb',625,236,44,70,'mux','m'],
+  ['alu',700,140,120,166,'ALU','r'],
+  ['flag',708,330,104,44,'branch?','r'],
+  ['wb',870,140,100,166,'write-back','r'],
+  ['amux',200,420,80,50,'addr mux','d'],
+  ['ld',340,420,120,50,'load extend','r'],
+  ['spi',120,550,240,50,'spi_mem','r'],
+  ['gpio',660,550,240,50,'I/O: GPIO · UART · TIMER','r'],
+  ['pmod',120,628,240,44,'QSPI Pmod: flash + PSRAM','x'],
+  ['pins',660,628,240,44,'pins (TX uo[4], RX ui[3])','x'],
+];
+// id, points, label, lx, ly, anchor, no-marker
+const WIRES = [
+  ['w_npc_pc','90,110 90,148'],
+  ['w_pc_inc','90,200 90,248'],
+  ['w_inc_npc','40,270 22,270 22,75 42,75','pc+4',26,262,'start'],
+  ['w_pc_amux','140,185 170,185 170,400 222,400 222,419','pc',176,300,'start'],
+  ['w_a_amux','500,185 488,185 488,400 258,400 258,419','address',380,394,'middle'],
+  ['w_amux_bus','240,470 240,518'],
+  ['w_bus','130,520 890,520','memory bus',560,512,'middle',1],
+  ['w_bus_ir','310,520 310,190 293,190','rdata',316,470,'start'],
+  ['w_ir_dec','245,150 245,85 337,85'],
+  ['w_ir_rf','290,165 337,165'],
+  ['w_rf_a','460,172 497,172'],
+  ['w_rf_b','460,268 497,268'],
+  ['w_a_mxa','590,162 622,162'],
+  ['w_pc_mxa','140,160 180,160 180,124 600,124 600,192 622,192','pc',390,119,'middle'],
+  ['w_b_mxb','590,262 622,262'],
+  ['w_imm_mxb','460,85 612,85 612,292 622,292','imm',540,80,'middle'],
+  ['w_mxa_alu','669,175 697,175'],
+  ['w_mxb_alu','669,271 697,271'],
+  ['w_res_wb','820,200 867,200','result',824,194,'start'],
+  ['w_alu_flag','760,306 760,327'],
+  ['w_sum_npc','780,140 780,30 115,30 115,57','target',440,24,'middle'],
+  ['w_sum_a','800,140 800,112 545,112 545,147','address',700,107,'middle'],
+  ['w_a_wb','570,150 570,138 845,138 845,250 867,250','A',700,133,'middle'],
+  ['w_inc_wb','140,280 160,280 160,385 940,385 940,309','pc+4',300,380,'middle'],
+  ['w_imm_wb','460,70 935,70 935,137','imm',700,64,'middle'],
+  ['w_wb_rf','915,140 915,46 474,46 474,140 452,140 452,147','write rd',700,41,'middle'],
+  ['w_bus_ld','400,520 400,473'],
+  ['w_ld_wb','460,445 915,445 915,309','load data',700,440,'middle'],
+  ['w_bus_spi','180,520 180,547'],
+  ['w_bus_gpio','770,520 770,547'],
+  ['w_spi_pmod','240,600 240,625'],
+  ['w_gpio_pins','780,600 780,625'],
+];
+
+function shape(bx) {
+  const [, x, y, w, h, , s] = bx;
+  if (s === 'm') return `<polygon points="${x},${y} ${x + w},${y + h * .2} ${x + w},${y + h * .8} ${x},${y + h}"/>`;
+  if (s === 'd') return `<polygon points="${x},${y} ${x + w},${y} ${x + w * .85},${y + h} ${x + w * .15},${y + h}"/>`;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="4"/>`;
+}
+
+function drawSvg(step) {
+  const on = new Set(step.on);
+  const L = step.L;
+  const base = {pc: h8(L.pc), ir: L.ir == null ? '—' : h8(L.ir), ra: L.a == null ? '—' : fmt(L.a), rb: L.b == null ? '—' : fmt(L.b)};
+  let g = `<defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="ahr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>
+  </defs>
+  <rect class="chipb" x="8" y="8" width="984" height="604" rx="6"/>
+  <text class="wl" x="980" y="606" text-anchor="end">chip edge</text>`;
+  const wire = wv => {
+    const [id, pts, l, lx, ly, an, nm] = wv;
+    const c = (on.has(id) ? ' on' : '') + (nm ? ' nm' : '');
+    let s = `<polyline class="wr${c}" points="${pts}"/>`;
+    if (l) s += `<text class="wl${on.has(id) ? ' on' : ''}" x="${lx}" y="${ly}" text-anchor="${an || 'middle'}">${esc(l)}</text>`;
+    return s;
+  };
+  g += WIRES.filter(w => !on.has(w[0])).map(wire).join('');
+  g += WIRES.filter(w => on.has(w[0])).map(wire).join('');
+  g += BLOCKS.map(bx => {
+    const [id, x, y, w, h, label, s] = bx;
+    let v = step.v[id] !== undefined ? step.v[id] : base[id];
+    const lines = [label, ...(v === undefined ? [] : Array.isArray(v) ? v : [v])];
+    const lh = 16, y0 = y + h / 2 - (lines.length - 1) * lh / 2 + 5;
+    const t = lines.map((ln, i) => `<text class="${i ? 'v' : 'lb'}" x="${x + w / 2}" y="${y0 + i * lh}">${esc(ln)}</text>`).join('');
+    return `<g class="blk${on.has(id) ? ' on' : ''}${s === 'x' ? ' x' : ''}">${shape(bx)}${t}</g>`;
+  }).join('');
+  $('dp').innerHTML = g;
+}
+
+// ---------- side panels ----------
+const FIELDS = {
+  R: [[31,25,'funct7','op'],[24,20,'rs2','reg'],[19,15,'rs1','reg'],[14,12,'funct3','op'],[11,7,'rd','reg'],[6,0,'opcode','op']],
+  I: [[31,20,'imm[11:0]','imm'],[19,15,'rs1','reg'],[14,12,'funct3','op'],[11,7,'rd','reg'],[6,0,'opcode','op']],
+  Ish: [[31,25,'funct7','op'],[24,20,'shamt','imm'],[19,15,'rs1','reg'],[14,12,'funct3','op'],[11,7,'rd','reg'],[6,0,'opcode','op']],
+  S: [[31,25,'imm[11:5]','imm'],[24,20,'rs2','reg'],[19,15,'rs1','reg'],[14,12,'funct3','op'],[11,7,'imm[4:0]','imm'],[6,0,'opcode','op']],
+  B: [[31,25,'imm[12|10:5]','imm'],[24,20,'rs2','reg'],[19,15,'rs1','reg'],[14,12,'funct3','op'],[11,7,'imm[4:1|11]','imm'],[6,0,'opcode','op']],
+  U: [[31,12,'imm[31:12]','imm'],[11,7,'rd','reg'],[6,0,'opcode','op']],
+  J: [[31,12,'imm[20|10:1|11|19:12]','imm'],[11,7,'rd','reg'],[6,0,'opcode','op']],
+};
+const OPN = {0x03:'LOAD',0x13:'OP-IMM',0x17:'AUIPC',0x23:'STORE',0x33:'OP',0x37:'LUI',0x63:'BRANCH',0x67:'JALR',0x6f:'JAL',0x73:'SYSTEM'};
+const STATES = ['FETCH','RS1','RS2','EXEC','SHIFT','BRANCH','MEM','HALT'];
+
+function drawEncoding(p) {
+  const w = p.w, d = decode(w);
+  $('hex').textContent = h8(w) + '  ·  ' + p.f.replace('Ish', 'I (shift)') + '-type  ·  opcode ' + (OPN[w & 0x7f] || '?');
+  $('enc').innerHTML = FIELDS[p.f].map(([hi, lo, nm, k]) => {
+    const bits = ((w >>> lo) & ((1 << (hi - lo + 1)) - 1 || 0xffffffff)).toString(2).padStart(hi - lo + 1, '0');
+    const val = parseInt(bits, 2);
+    const mean = k === 'reg' ? 'x' + (val & 15) : k === 'op' ? (nm === 'opcode' ? '' : String(val)) : '';
+    return `<div class="${k}" style="flex-grow:${hi - lo + 1}"><div class="bits">${bits}</div><div class="nm">${esc(nm)}</div><div class="mean">${esc(mean)}</div></div>`;
+  }).join('');
+  const imm = {R: null, I: d.ii, Ish: d.rs2, S: d.is, B: d.ib, U: d.iu, J: d.ij}[p.f];
+  $('immv').textContent = imm == null ? 'No immediate: both operands come from registers.'
+    : 'Immediate after unscrambling and sign extension: ' + (p.f === 'U' ? h8(imm) : String(imm | 0)) + '.';
+}
+
+// ---------- app state ----------
+let pi = 0, si = 0, steps = [], timer = null;
+
+function render() {
+  const p = PRESETS[pi], s = steps[si];
+  document.querySelectorAll('#pick .chip').forEach((b, i) => b.setAttribute('aria-pressed', String(i === pi)));
+  $('asm').textContent = p.a;
+  $('note').textContent = p.n;
+  $('st').textContent = s.s;
+  $('txt').innerHTML = s.txt;
+  const done = steps.slice(0, si + 1).reduce((t, x) => t + x.c, 0);
+  const total = steps.reduce((t, x) => t + x.c, 0);
+  $('pos').textContent = `Step ${si + 1} of ${steps.length} · cycle ${done} of ${total}`;
+  $('prev').disabled = si === 0;
+  $('next').disabled = si === steps.length - 1;
+  drawSvg(s);
+  const used = new Set(steps.map(x => x.s));
+  $('fsm').innerHTML = STATES.map(n => `<span class="${n === s.s ? 'cur' : used.has(n) ? 'used' : ''}">${n}</span>`).join('');
+  const L = s.L;
+  const rows = [['PC', h8(L.pc)], ['IR', L.ir == null ? '—' : h8(L.ir)], ['A', L.a == null ? '—' : h8(L.a)], ['B', L.b == null ? '—' : h8(L.b)]];
+  if (L.cnt != null) rows.push(['cnt', String(L.cnt)]);
+  $('lat').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
+  const io = L.io;
+  const per = [
+    ['GPIO_OUT', '0x' + L.gpio.toString(16).padStart(2, '0')],
+    ['UART TX', io.txLeft ? `sending, ${io.txLeft} clocks left` : 'idle'],
+    ['UART RX', io.rxValid ? `0x${io.rxData.toString(16)} waiting` : 'empty'],
+    ['UART_DIV', String(io.div)],
+    ['TIMER', String(io.timer)],
+  ];
+  $('per').innerHTML = per.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('');
+  $('rg').innerHTML = s.reg.map((v, i) => `<div class="${s.hit === i && i ? 'hit' : ''}"><span>x${i}</span><span>${h8(v)}</span></div>`).join('');
+  $('tl').innerHTML = steps.map((x, i) => `<div class="${i === si ? 'cur' : ''}" style="flex:${Math.max(x.c, 1)} 1 0" data-i="${i}" title="${x.s}: ${x.c} cycles">${x.s}<small>${x.c === 0 ? '∞' : x.c}</small></div>`).join('');
+  const us = total / 30;
+  $('tot').innerHTML = `<span><b>${total}</b> clock cycles</span><span><b>${us.toFixed(1)} µs</b> at 30 MHz</span><span class="small">${waitLine(total)}</span>`;
+}
+
+function waitLine(total) {
+  const pct = k => Math.round(100 * steps.filter(x => x.kind === k).reduce((t, x) => t + x.c, 0) / Math.max(total, 1));
+  const u = pct('uart');
+  return `${pct('spi')}% of the time is spent waiting for SPI memory` + (u ? `, ${u}% waiting for the UART.` : '.');
+}
+
+function choose(i) { pi = i; si = 0; steps = simulate(PRESETS[pi]); drawEncoding(PRESETS[pi]); stop(); render(); }
+function go(k) { si = Math.max(0, Math.min(steps.length - 1, si + k)); render(); }
+function stop() { if (timer) { clearInterval(timer); timer = null; } $('play').textContent = 'Play'; }
+function play() {
+  if (timer) return stop();
+  if (si === steps.length - 1) si = 0;
+  $('play').textContent = 'Pause';
+  render();
+  timer = setInterval(() => { if (si >= steps.length - 1) return stop(); go(1); }, 1600);
+}
+
+function start(data) {
+  const groups = [...new Set(PRESETS.map(p => p.g))];
+  $('pick').innerHTML = groups.map(g => `<div class="grp"><h3>${esc(g)}</h3><div>${PRESETS.map((p, i) => p.g === g ? `<button class="chip" id="ins${i}" data-i="${i}" aria-pressed="false">${esc(p.a)}</button>` : '').join('')}</div></div>`).join('');
+  $('pick').addEventListener('click', e => { const b = e.target.closest('.chip'); if (b) choose(+b.dataset.i); });
+  $('tl').addEventListener('click', e => { const t = e.target.closest('[data-i]'); if (t) { stop(); si = +t.dataset.i; render(); } });
+  $('prev').addEventListener('click', () => { stop(); go(-1); });
+  $('next').addEventListener('click', () => { stop(); go(1); });
+  $('play').addEventListener('click', play);
+  $('restart').addEventListener('click', () => { stop(); si = 0; render(); });
+  addEventListener('keydown', e => {
+    if (e.target.closest && e.target.closest('input,textarea,select')) return;
+    if (e.key === 'ArrowRight') { stop(); go(1); }
+    if (e.key === 'ArrowLeft') { stop(); go(-1); }
+  });
+  const d = data || {};
+  const p0 = Number.isInteger(d.pi) && d.pi >= 0 && d.pi < PRESETS.length ? d.pi : 13;
+  choose(p0);
+  if (Number.isInteger(d.si)) { si = Math.max(0, Math.min(steps.length - 1, d.si)); render(); }
+  window.claude?.hot?.snapshot?.(() => ({pi, si}));
+}
+
+const hot = window.claude?.hot;
+if (hot?.ready) hot.ready(start); else start(hot?.data ?? {});
+}
+</script>
+</body>
+</html>
