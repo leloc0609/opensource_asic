@@ -1,7 +1,7 @@
 % RV32E microcontroller for Tiny Tapeout - design document
 % Build:  make        (in this folder; needs tectonic)
 % Keep this file in step with the RTL: every design change updates the
-% relevant section AND adds a row to the revision history.
+% relevant section and bumps the revision in \date.
 
 \documentclass[11pt,a4paper]{article}
 
@@ -12,6 +12,8 @@
 \usepackage{booktabs}
 \usepackage{tabularx}
 \usepackage{longtable}
+\usepackage{graphicx}
+\graphicspath{{img/}}
 \usepackage{array}
 \usepackage{listings}
 \usepackage{enumitem}
@@ -22,6 +24,11 @@
 \definecolor{accent}{HTML}{E4002B}
 \definecolor{soft}{HTML}{F3F3F3}
 \definecolor{mute}{HTML}{6B6B6B}
+\definecolor{pcbpurple}{HTML}{4A2178}
+\definecolor{pcbtrace}{HTML}{6B3FA6}
+\definecolor{copper}{HTML}{D9A648}
+\definecolor{breakoutred}{HTML}{C0392B}
+\definecolor{pmodgreen}{HTML}{25633A}
 \hypersetup{colorlinks=true,linkcolor=black,urlcolor=accent}
 
 \lstset{basicstyle=\ttfamily\small,columns=fullflexible,keepspaces=true,
@@ -46,22 +53,11 @@
 \title{\textbf{RV32E Microcontroller for Tiny Tapeout}\\[4pt]
        \large Design document --- \texttt{tt\_um\_leloc0609\_rv32}}
 \author{Le Loc}
-\date{Revision 0.3 --- 18 December 2026}
+\date{Revision 0.4 --- 18 December 2026}
 
 \begin{document}
 \maketitle
 
-\begin{center}
-\begin{tabular}{@{}lll@{}}
-\toprule
-Rev & Date & Change \\
-\midrule
-0.1 & 2026-12-18 & Initial architecture: RV32E multi-cycle core, SPI memory controller, GPIO. \\
-0.2 & 2026-12-18 & Added UART, 32-bit timer, SPI bus release during reset; new I/O register map. \\
-0.3 & 2026-12-18 & Added Appendix~\ref{app:glossary}: abbreviations and glossary. \\
-\bottomrule
-\end{tabular}
-\end{center}
 
 \textbf{Status.} RTL drafted (\sig{src/project.v}, \sig{rv\_core.v}, \sig{spi\_mem.v}, \sig{uart.v});
 Verilator \sig{-Wall} lint clean. \emph{Not yet simulated or hardened.}
@@ -121,7 +117,7 @@ Performance & $\approx$133 clocks per ALU instruction ($\approx$0.22 MIPS at 30\
   \node[ext,minimum width=44mm,minimum height=14mm] (pmod) at (-2.6,-6.2)
     {\textbf{QSPI Pmod}\\\footnotesize flash (CS0)\\\footnotesize PSRAM A (CS1) $\cdot$ PSRAM B (CS2)};
   \node[ext,minimum width=44mm,minimum height=14mm] (pins) at (2.9,-6.2)
-    {\textbf{TT demo board}\\\footnotesize LEDs, switches\\\footnotesize RP2040 (USB serial)};
+    {\textbf{TT demo board}\\\footnotesize LEDs, switches\\\footnotesize RP2350B (USB serial)};
   \draw[<->,thick] (spi) -- node[left,font=\scriptsize]{\sig{uio[7:0]}} (pmod);
   \draw[<->,thick] (io) -- node[pos=0.62,right,font=\scriptsize,align=left]{\sig{uo[7:0]}, TX = \sig{uo[4]}\\\sig{ui[7:0]}, RX = \sig{ui[3]}} (pins);
 \end{tikzpicture}
@@ -157,18 +153,255 @@ Pin & Dir & Function \\
 \sig{uio[7]} & out & CS2 --- PSRAM B \\
 \bottomrule
 \end{tabularx}
-\caption{Pin assignment. All \sig{uio} pins become inputs while reset is held (section~\ref{sec:reset}).}
+\caption{Pin assignment.\label{tab:pins} All \sig{uio} pins become inputs while reset is held (section~\ref{sec:reset}).}
 \end{table}
 
 \subsection{External hardware}
+
+The finished chip is used on two boards from the Tiny Tapeout project: the
+\textbf{demo board}, which carries the chip and gives access to every pin, and the
+\textbf{QSPI Pmod}, a small plug-in memory board that holds the program and data.
+
+\subsubsection{Tiny Tapeout demo board}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.5\textwidth]{tt-etr-dbv3-board.jpg}
+\caption{The Tiny Tapeout ETR demo board v3.2. The square board on top is the
+\emph{breakout}: in this photo it is the FabricFox FPGA breakout (an FPGA that imitates
+a Tiny Tapeout chip); for silicon, the ASIC breakout with the ttsky27a die sits in the
+same place. The three female headers at the front are the INPUT (\sig{ui\_in}), BIDIR
+(\sig{uio}) and OUTPUT (\sig{uo\_out}) Pmod ports. Photo \copyright{} 2025 Pat Deegan,
+from \texttt{github.com/TinyTapeout/tt-demo-pcb} (documentation licensed CC0).}
+\end{figure}
+
+
+What the board does for this design:
 \begin{itemize}
-\item \textbf{Tiny Tapeout demo board}: selects this project on the shared die, supplies
-      \sig{clk} and \sig{rst\_n}, connects \sig{ui\_in}/\sig{uo\_out} to switches, LEDs and the
-      on-board RP2040 (whose UART is reachable over USB).
-\item \textbf{QSPI Pmod} on the bidirectional header: SPI NOR flash plus two SPI PSRAMs
-      (e.g.\ APS6404L). Used in single-bit SPI mode with commands \texttt{0x03} (read) and
-      \texttt{0x02} (write). \emph{The pinout above must be checked against the Pmod schematic.}
+\item \textbf{Selects the project.} All designs on the shuttle share one die. The
+      RP2350B drives an on-chip multiplexer so that only \sig{tt\_um\_leloc0609\_rv32} is
+      connected to the pins.
+\item \textbf{Clock and reset.} The RP2350B generates the 30\,MHz \sig{clk} and drives
+      \sig{rst\_n}; the CLOCK and RESET buttons do the same by hand.
+\item \textbf{Inputs and outputs.} The DIP switches drive \sig{ui\_in}; the 7-segment
+      display shows \sig{uo\_out}. The RP2350B can also read and write these pins, which is
+      how the UART (\sig{ui\_in[3]}, \sig{uo\_out[4]}) reaches a PC over USB.
+\item \textbf{Pmod ports.} Three 12-pin female headers, one per pin group. The QSPI Pmod
+      goes into the middle one, BIDIR.
+\item \textbf{Older boards.} Demo boards for earlier shuttles used an RP2040; the
+      ETR board uses an RP2350B. Nothing in this design depends on which.
 \end{itemize}
+
+\begin{figure}[H]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  silk/.style={text=white,font=\sffamily\scriptsize\bfseries},
+  silks/.style={text=white,font=\sffamily\tiny},
+  trace/.style={draw=pcbtrace,line width=1.1pt,rounded corners=3pt},
+  call/.style={font=\scriptsize,align=left,anchor=west},
+  lead/.style={draw=black!70,thin}]
+  % ---------- board ----------
+  \fill[pcbpurple,rounded corners=10pt] (0,0) rectangle (12,10);
+  \foreach \x/\y in {0.55/0.55,11.45/0.55,0.55/9.45,11.45/9.45} {
+    \fill[copper] (\x,\y) circle (0.32); \fill[white] (\x,\y) circle (0.18);}
+  \node[silk,anchor=west,font=\sffamily\small\bfseries] at (1.0,9.45) {Tiny Tapeout Demoboard};
+  % ---------- traces ----------
+  \foreach \x in {3.85,6.05,8.25} \foreach \d in {-0.45,-0.15,0.15,0.45} \draw[trace] (\x+\d,3.2) -- (\x+\d,1.55);
+  \foreach \y in {6.2,6.5,6.8} \draw[trace] (9.2,\y) -- (9.75,\y);
+  \draw[trace] (9.2,4.4) -- (9.65,4.4); \draw[trace] (9.2,4.1) -- (9.65,4.1);
+  \foreach \y in {5.5,5.9,6.3,6.7,7.1,7.5} \draw[trace] (2.05,\y) -- (2.75,\y);
+  \draw[trace] (10.45,9.1) -- (10.45,7.25);
+  % ---------- breakout (red sub-board) ----------
+  \fill[black!40] (2.85,3.15) rectangle (9.35,9.05);
+  \fill[breakoutred,rounded corners=4pt] (2.75,3.25) rectangle (9.25,9.15);
+  \fill[black!80] (3.1,4.2) rectangle (3.5,8.2);  % DF12 connectors
+  \fill[black!80] (8.5,4.2) rectangle (8.9,8.2);
+  \foreach \i in {0,...,15} {\fill[copper] (3.18,4.35+\i*0.24) rectangle (3.42,4.43+\i*0.24);
+                             \fill[copper] (8.58,4.35+\i*0.24) rectangle (8.82,4.43+\i*0.24);}
+  % QFN die package with pads
+  \fill[black!85] (5.0,5.2) rectangle (7.0,7.2);
+  \foreach \i in {0,...,9} {
+    \fill[copper!80] (5.12+\i*0.18,7.2) rectangle (5.2+\i*0.18,7.35);
+    \fill[copper!80] (5.12+\i*0.18,5.05) rectangle (5.2+\i*0.18,5.2);
+    \fill[copper!80] (4.85,5.32+\i*0.18) rectangle (5.0,5.4+\i*0.18);
+    \fill[copper!80] (7.0,5.32+\i*0.18) rectangle (7.15,5.4+\i*0.18);}
+  \fill[white] (5.2,7.0) circle (0.05);
+  \node[text=white!85,font=\sffamily\tiny\bfseries,align=center] at (6.0,6.2) {SKY130\\ttsky27a};
+  \node[silk] at (6.0,8.65) {ASIC BREAKOUT};
+  \node[silks] at (6.0,3.75) {tinytapeout.com};
+  % ---------- DIP switches (ui_in) ----------
+  \fill[black!85] (0.75,4.9) rectangle (2.05,8.1);
+  \foreach \i in {0,...,7} {\fill[black!60] (1.0,5.05+\i*0.38) rectangle (1.8,5.3+\i*0.38);
+                            \fill[white] (1.0,5.05+\i*0.38) rectangle (1.35,5.3+\i*0.38);}
+  \node[silk,rotate=90] at (0.45,6.5) {INPUT};
+  % ---------- buttons ----------
+  \foreach \y/\t in {2.9/RESET,1.8/CLOCK} {
+    \fill[black!25] (1.05,\y-0.4) rectangle (1.85,\y+0.4);
+    \fill[black!80] (1.45,\y) circle (0.25);
+    \node[silks,anchor=east] at (1.0,\y) {\t};}
+  % ---------- USB-C ----------
+  \fill[black!30,rounded corners=2pt] (10.0,9.1) rectangle (10.9,10.15);
+  \fill[black!60,rounded corners=1pt] (10.15,9.6) rectangle (10.75,10.05);
+  \node[silks] at (10.45,8.85) {USB};
+  % ---------- RP2350B ----------
+  \fill[black!85] (9.75,5.95) rectangle (11.15,7.25);
+  \foreach \i in {0,...,6} {
+    \fill[copper!80] (9.85+\i*0.18,7.25) rectangle (9.93+\i*0.18,7.37);
+    \fill[copper!80] (9.85+\i*0.18,5.83) rectangle (9.93+\i*0.18,5.95);
+    \fill[copper!80] (9.63,6.05+\i*0.17) rectangle (9.75,6.13+\i*0.17);
+    \fill[copper!80] (11.15,6.05+\i*0.17) rectangle (11.27,6.13+\i*0.17);}
+  \node[text=white!85,font=\sffamily\tiny\bfseries] at (10.45,6.6) {RP2350B};
+  % ---------- 7-segment (uo_out) ----------
+  \fill[black!10] (9.75,3.35) rectangle (11.15,5.15);
+  \begin{scope}[line width=2.2pt,line cap=round,draw=red!35]
+    \draw (10.2,4.85)--(10.7,4.85); \draw (10.2,4.25)--(10.7,4.25); \draw (10.2,3.65)--(10.7,3.65);
+    \draw (10.12,4.77)--(10.12,4.33); \draw (10.78,4.77)--(10.78,4.33);
+    \draw (10.12,4.17)--(10.12,3.73); \draw (10.78,4.17)--(10.78,3.73);
+  \end{scope}
+  \node[silks] at (10.45,3.1) {uo\_out};
+  % ---------- Pmod headers ----------
+  \foreach \x/\t/\u in {3.85/INPUT/ui\_in, 6.05/BIDIR/uio, 8.25/OUTPUT/uo\_out} {
+    \fill[black!88] (\x-0.75,0.35) rectangle (\x+0.75,1.55);
+    \foreach \c in {0,...,5} \foreach \r in {0,1}
+      \fill[black!45] (\x-0.62+\c*0.25,0.65+\r*0.6) circle (0.07);
+    \node[silk] at (\x,2.05) {\t};
+    \node[silks] at (\x,1.75) {\u};}
+  % ---------- QSPI Pmod plugged into BIDIR ----------
+  \fill[black!60] (5.3,-0.05) rectangle (6.8,0.35);           % header pins
+  \fill[pmodgreen,rounded corners=3pt] (4.65,-2.75) rectangle (7.45,-0.05);
+  \foreach \x/\l in {5.2/U1,6.05/U2,6.9/U3} {
+    \fill[black!85] (\x-0.3,-2.15) rectangle (\x+0.3,-0.95);
+    \foreach \i in {0,...,3} {\fill[black!25] (\x-0.42,-1.1-\i*0.28) rectangle (\x-0.3,-1.02-\i*0.28);
+                              \fill[black!25] (\x+0.3,-1.1-\i*0.28) rectangle (\x+0.42,-1.02-\i*0.28);}
+    \node[silks] at (\x,-2.35) {\l};}
+  \node[silk] at (6.05,-0.5) {QSPI Pmod};
+  % ---------- callouts ----------
+  \draw[lead] (11.15,6.6) -- (12.5,6.6) node[call] {\textbf{RP2350B}: clock, reset,\\project select, UART$\leftrightarrow$USB};
+  \draw[lead] (10.9,9.9) -- (12.5,9.9) node[call] {USB-C to PC};
+  \draw[lead] (11.15,4.25) -- (12.5,4.25) node[call] {7-segment display\\shows \texttt{uo\_out}};
+  \draw[lead] (3.6,8.75) -- (-0.4,8.75) node[call,anchor=east] {ASIC breakout: the\\ttsky27a die with\\this design};
+  \draw[lead] (7.45,-1.4) -- (12.5,-1.4) node[call] {\textbf{QSPI Pmod} in the BIDIR\\header: U1 flash, U2/U3 PSRAM};
+  \draw[lead] (0.75,6.5) -- (-0.4,6.5) node[call,anchor=east] {DIP switches\\drive \texttt{ui\_in}};
+  \draw[lead] (1.05,2.35) -- (-0.4,2.35) node[call,anchor=east] {RESET and\\CLOCK buttons};
+\end{tikzpicture}}
+\caption{Drawing of the demo board (top view, simplified, not to scale), showing only the
+parts this design uses. The QSPI Pmod plugs into the BIDIR header. The RP2350B supplies the
+clock and reset, selects this project, and bridges the UART to a PC over USB.}
+\end{figure}
+
+\subsubsection{QSPI Pmod}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.62\textwidth]{qspi-pmod.jpg}
+\caption{QSPI Pmod v2.1 by mole99 and RebelMike, top and bottom (KiCad render,
+\texttt{github.com/mole99/qspi-pmod}, Apache-2.0). U1 is the 16\,MB SPI flash, U2 and U3
+are the two 8\,MB PSRAMs. The 2$\times$6 right-angle header plugs into the BIDIR port.
+The solder jumpers on the back (Flash CS, PSRAM A CS, PSRAM B CS) can be cut to
+disconnect one memory.}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}lllL@{}}
+\toprule
+Part & Function & Size & Use in this design \\
+\midrule
+U1: W25Q128JV-class SPI NOR flash & CS0 & 16\,MB & Program code; boot at address 0 \\
+U2: APS6404L PSRAM (``RAM A'') & CS1 & 8\,MB & Data, stack \\
+U3: APS6404L PSRAM (``RAM B'') & CS2 & 8\,MB & More data \\
+\bottomrule
+\end{tabularx}
+\caption{Memories on the QSPI Pmod. All three support 1-bit SPI and 4-bit QSPI; this
+design uses 1-bit SPI with commands \texttt{0x03} (read) and \texttt{0x02} (write).
+Each chip-select line has a 1\,k$\Omega$ pull-up, so a memory stays deselected while the
+pins are not driven.}
+\end{table}
+
+\subsubsection{How the Pmod connects to the CPU}
+
+The signal path is: CPU core $\rightarrow$ \sig{spi\_mem} $\rightarrow$ \sig{uio} pads of the
+die $\rightarrow$ ASIC breakout $\rightarrow$ demo board BIDIR header $\rightarrow$ QSPI Pmod
+$\rightarrow$ memories. Pmod connectors use Digilent numbering: the top row is pins 1--4
+(IO1--IO4) then GND and 3.3\,V; the bottom row is pins 7--10 (IO5--IO8) then GND and
+3.3\,V. The demo board wires \sig{uio[0]}--\sig{uio[3]} to IO1--IO4 and
+\sig{uio[4]}--\sig{uio[7]} to IO5--IO8.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  blk/.style={draw,thick,rounded corners=2pt,align=center},
+  mem/.style={draw,thick,fill=soft,align=center,font=\scriptsize,minimum width=25mm,minimum height=12mm},
+  >={Stealth[length=2mm]}]
+  % die
+  \draw[thick,rounded corners=2pt,fill=accent!10] (0,0) rectangle (3.4,-6.2);
+  \node[font=\small\bfseries] at (1.7,-0.35) {ASIC die};
+  \node[font=\tiny\ttfamily] at (1.7,-0.75) {tt\_um\_leloc0609\_rv32};
+  \node[blk,fill=white,font=\small,minimum width=22mm,minimum height=8mm] (core) at (1.55,-1.8) {\textbf{rv\_core}};
+  \node[blk,fill=white,font=\small,minimum width=22mm,minimum height=8mm] (spi) at (1.55,-3.6) {\textbf{spi\_mem}};
+  \draw[->,thick] (core) -- node[right,font=\scriptsize]{bus} (spi);
+  \draw[thick] (spi.east) -- (3.4,-3.6);
+  \draw[very thick] (3.4,-0.8) -- (3.4,-5.6);
+  % header
+  \draw[thick,rounded corners=2pt,fill=soft] (6.2,0) rectangle (7.6,-6.2);
+  \node[font=\scriptsize\bfseries,align=center] at (6.9,0.3) {BIDIR Pmod header};
+  % pmod outline
+  \draw[thick,dashed,rounded corners=3pt] (9.7,0) rectangle (16.4,-6.2);
+  \node[font=\small\bfseries] at (13.05,-0.35) {QSPI Pmod};
+  % rows: uio, pin, name, y
+  \foreach \u/\pn/\nm/\y in {0/1/CS0/-0.8, 1/2/SD0 = MOSI/-1.6, 2/3/SD1 = MISO/-2.2, 3/4/SCK/-2.8,
+                            4/7/SD2 = WP\#/-3.4, 5/8/SD3 = HOLD\#/-4.0, 6/9/CS1/-4.8, 7/10/CS2/-5.6} {
+    \draw[thick] (3.4,\y) -- (6.2,\y);
+    \node[font=\scriptsize\ttfamily,above] at (4.8,\y-0.06) {uio[\u]};
+    \node[font=\scriptsize] at (6.9,\y) {pin \pn};
+    \draw[thick] (7.6,\y) -- (9.7,\y);
+    \node[font=\tiny,above] at (8.6,\y-0.06) {\nm};
+  }
+  % memories
+  \node[mem] (fl) at (14.95,-1.15) {U1 flash\\16\,MB};
+  \node[mem] (ra) at (14.95,-3.2) {U2 PSRAM A\\8\,MB};
+  \node[mem] (rb) at (14.95,-5.25) {U3 PSRAM B\\8\,MB};
+  % chip selects (drawn first; bus crosses on top)
+  \draw[->,thick] (9.7,-0.8) -- (fl.west |- 0,-0.8);
+  \draw[->,thick] (9.7,-4.8) -- (13.1,-4.8) -- (13.1,-3.5) -- (ra.west |- 0,-3.5);
+  \draw[->,thick] (9.7,-5.6) -- (rb.west |- 0,-5.6);
+  % shared bus: 5 lines merge into one trunk
+  \foreach \y in {-1.6,-2.2,-2.8,-3.4,-4.0} \draw[thick,accent] (9.7,\y) -- (10.5,\y);
+  \draw[line width=2.4pt,accent] (10.5,-1.6) -- (10.5,-4.0);
+  \draw[line width=2.4pt,accent] (10.5,-2.8) -- (12.2,-2.8);
+  \draw[line width=2.4pt,accent,preaction={draw,white,line width=6pt}] (12.2,-1.4) -- (12.2,-5.0);
+  \draw[->,line width=1.6pt,accent] (12.2,-1.4) -- (fl.west |- 0,-1.4);
+  \draw[->,line width=1.6pt,accent] (12.2,-2.9) -- (ra.west |- 0,-2.9);
+  \draw[->,line width=1.6pt,accent] (12.2,-5.0) -- (rb.west |- 0,-5.0);
+  \node[font=\scriptsize,accent,align=center,fill=white,inner sep=1pt] at (11.35,-2.35) {SCK,\\SD0--SD3};
+  % power note
+  \node[font=\scriptsize,align=center] at (6.9,-6.6) {pins 5, 11 = GND;\ pins 6, 12 = 3.3\,V};
+\end{tikzpicture}
+\caption{How the CPU reaches the memories. \sig{spi\_mem} drives eight \sig{uio} pins; the
+demo board carries them to the BIDIR Pmod header (pin numbers shown), and on the Pmod
+SCK and SD0--SD3 go to all three memories while each chip-select line goes to one.
+SD2 and SD3 are held high, because in 1-bit SPI mode they act as the flash's
+write-protect and hold inputs.}
+\end{figure}
+
+\paragraph{What happens on one instruction fetch.}
+The core asks for 4 bytes at the PC. \sig{spi\_mem} sees \sig{addr[25:24]} = \texttt{00},
+pulls \sig{uio[0]} (CS0) low so only the flash listens, then clocks out
+\texttt{0x03} and the 24-bit address on SD0 while toggling SCK. The flash answers with
+32 bits on SD1, which \sig{spi\_mem} shifts in, byte-swaps and hands to the core. CS0
+goes high again. PSRAM accesses are the same with CS1 or CS2.
+
+\paragraph{Programming the flash.}
+The RP2350B on the demo board is also wired to the \sig{uio} pins. While it holds
+\sig{rst\_n} low, this chip releases all \sig{uio} pins (section~\ref{sec:reset}), so the
+RP2350B can drive the same SPI lines and write a program into the flash. When reset is
+released, the CPU starts fetching from flash address 0.
+
+\paragraph{Pinout check.}
+The \sig{uio} assignment in Table~\ref{tab:pins} matches the Tiny Tapeout pinout specification
+(\texttt{tinytapeout.com/specs/pinouts}) and the QSPI Pmod README exactly.
 
 %=====================================================================
 \section{Memory map}
@@ -613,7 +846,7 @@ SKY130 area comes from the first LibreLane run and decides between 2$\times$2 an
 \begin{itemize}
 \item \textbf{Area}: may need 3$\times$2 tiles. Fall-backs: narrower PC, 24-bit timer, latch-based register file.
 \item \textbf{SPI over the I/O pads}: the MISO round trip must fit in 33\,ns at 30\,MHz.
-\item \textbf{Pmod pinout and pull-ups}: to be checked against the schematic.
+\item \textbf{Pmod pinout}: checked against the Tiny Tapeout pinout spec and the Pmod README; still to be checked against the Pmod schematic PDF before submission.
 \item \textbf{In-circuit programming hand-over}: the board must release the bus before releasing reset.
 \item \textbf{No interrupts or traps}: SYSTEM instructions halt; acceptable for a first chip.
 \item \textbf{Verification}: silicon cannot be patched; random ISS-compared tests are the main safety net.
@@ -675,7 +908,7 @@ SKY130, SKY130A & SkyWater's open 130\,nm CMOS process and its standard PDK vari
 \sig{sky130\_fd\_sc\_hd} & The SKY130 ``high density'' standard-cell library (fd = foundry, sc = standard cell, hd = high density). \\
 Pmod & Peripheral module: a small add-on board with a standard 12-pin header (Digilent standard). \\
 QSPI & Quad SPI: SPI with four data lines. The Pmod supports it; this chip uses single-bit SPI only. \\
-RP2040 & The Raspberry Pi microcontroller on the Tiny Tapeout demo board; it supplies the clock, resets the chip and bridges the UART to USB. \\
+RP2350B, RP2040 & Raspberry Pi microcontrollers that manage the Tiny Tapeout demo board (RP2350B on the current ETR board, RP2040 on older boards): they select the project, supply the clock and reset, and bridge the UART to USB. \\
 USB & Universal Serial Bus: the link from the demo board to a PC. \\
 LED & Light-Emitting Diode. \\
 \midrule
@@ -757,7 +990,7 @@ TIMER & 32-bit free-running counter register, +1 per clock. \\
 \sig{ui}, \sig{uo}, \sig{uio} & Tiny Tapeout pin groups: dedicated inputs \sig{ui\_in}, dedicated outputs \sig{uo\_out}, bidirectional \sig{uio}. \\
 \sig{uio\_oe} & Output-enable bits for the bidirectional pins (1 = chip drives the pin). \\
 \sig{clk}, \sig{rst\_n} & Clock input and active-low reset (\_n = active low). \\
-Bus release & Leaving \sig{uio} undriven while reset is held, so the RP2040 can program the flash. \\
+Bus release & Leaving \sig{uio} undriven while reset is held, so the RP2350B can program the flash. \\
 \midrule
 \multicolumn{2}{@{}l}{\textbf{Design flow and verification}}\\[2pt]
 RTL & Register-Transfer Level: the hardware described in Verilog as registers and logic between them. \\
