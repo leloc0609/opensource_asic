@@ -6,7 +6,9 @@
  *
  * Design goals: smallest reasonable area for Tiny Tapeout, easy to verify.
  *   - One shared 32-bit adder (ALU, branch compare, address and target calc).
- *   - Single-port register file: rs1 and rs2 are read in consecutive cycles.
+ *   - Single-port register file. rs1 is read in the last FETCH cycle, using
+ *     the rs1 field of the incoming instruction (mem_rdata), so only rs2
+ *     needs a cycle of its own.
  *   - Shifts are done 1 bit per cycle.
  *   - Byte-addressed memory bus with a size field (1/2/4 bytes). The memory
  *     side handles any alignment, so misaligned accesses simply work.
@@ -48,14 +50,13 @@ module rv_core #(
   // ---------------------------------------------------------------------
   // State machine
   // ---------------------------------------------------------------------
-  localparam S_FETCH  = 3'd0;
-  localparam S_RS1    = 3'd1;
-  localparam S_RS2    = 3'd2;
-  localparam S_EXEC   = 3'd3;
-  localparam S_SHIFT  = 3'd4;
-  localparam S_BRANCH = 3'd5;
-  localparam S_MEM    = 3'd6;
-  localparam S_HALT   = 3'd7;
+  localparam S_FETCH  = 3'd0;  // also reads rs1 when the instruction arrives
+  localparam S_RS2    = 3'd1;
+  localparam S_EXEC   = 3'd2;
+  localparam S_SHIFT  = 3'd3;
+  localparam S_BRANCH = 3'd4;
+  localparam S_MEM    = 3'd5;
+  localparam S_HALT   = 3'd6;
 
   reg [2:0]  state;
   reg [31:0] pc;
@@ -111,9 +112,12 @@ module rv_core #(
 
   // ---------------------------------------------------------------------
   // Register file (single read port, single write port)
+  //   FETCH: read address = rs1 field of the instruction arriving on
+  //          mem_rdata, so A is loaded in the same cycle as IR.
+  //   other: read address = rs2 field of IR.
   // ---------------------------------------------------------------------
   reg  [31:0] regs [1:NUM_REGS-1];
-  wire [RB-1:0] rf_raddr = (state == S_RS1) ? ir[15+RB-1:15] : ir[20+RB-1:20];
+  wire [RB-1:0] rf_raddr = (state == S_FETCH) ? mem_rdata[15+RB-1:15] : ir[20+RB-1:20];
   wire [31:0] rf_rdata = (rf_raddr == 0) ? 32'b0 : regs[rf_raddr];
   wire [RB-1:0] rf_waddr = ir[7+RB-1:7];
   reg         rf_we;
@@ -230,11 +234,7 @@ module rv_core #(
       case (state)
         S_FETCH: if (mem_done) begin
           ir    <= mem_rdata;
-          state <= S_RS1;
-        end
-
-        S_RS1: begin
-          a     <= rf_rdata;
+          a     <= rf_rdata;   // rs1, addressed by mem_rdata[19:15]
           state <= S_RS2;
         end
 
@@ -290,7 +290,7 @@ module rv_core #(
           state <= S_FETCH;
         end
 
-        default: ;  // S_HALT: stay here until reset
+        default: ;  // S_HALT (and unused code 7): stay here until reset
       endcase
     end
   end

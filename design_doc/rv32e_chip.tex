@@ -53,7 +53,7 @@
 \title{\textbf{RV32E Microcontroller for Tiny Tapeout}\\[4pt]
        \large Design document --- \texttt{tt\_um\_leloc0609\_rv32}}
 \author{Le Loc}
-\date{Revision 0.4 --- 18 December 2026}
+\date{Revision 0.8 --- 18 December 2026}
 
 \begin{document}
 \maketitle
@@ -62,15 +62,21 @@
 \textbf{Status.} RTL drafted (\sig{src/project.v}, \sig{rv\_core.v}, \sig{spi\_mem.v}, \sig{uart.v});
 Verilator \sig{-Wall} lint clean. \emph{Not yet simulated or hardened.}
 
+\textbf{Scope.} This is an experimental project. It ends at a clean GDS that passes the
+layout and Tiny Tapeout checks; the design will \emph{not} be submitted to a shuttle or fabricated.
+
 \tableofcontents
 \newpage
 
 %=====================================================================
 \section{Overview}
 
-This chip is a small 32-bit RISC-V microcontroller built for the Tiny Tapeout
-\textbf{ttsky27a} shuttle on the SkyWater SKY130 process, using only open-source
-tools from RTL to GDS. Code and data live in external SPI flash and PSRAM on the
+This chip is a small 32-bit RISC-V microcontroller designed to the rules of the Tiny
+Tapeout \textbf{ttsky27a} shuttle on the SkyWater SKY130 process, using only open-source
+tools from RTL to GDS. It is an experiment in the open-source flow: the end product is
+the GDS layout, which will not be sent for fabrication.
+Following the Tiny Tapeout template and rules keeps the flow, pin limits and checks
+realistic. Code and data live in external SPI flash and PSRAM on the
 Tiny Tapeout QSPI Pmod; the chip itself holds the CPU, a memory controller and
 three peripherals.
 
@@ -81,13 +87,13 @@ three peripherals.
 Item & Choice \\
 \midrule
 ISA & RV32E (16 registers), base integer instructions; no M/C/F, no CSRs or interrupts \\
-Microarchitecture & Multi-cycle, one shared 32-bit adder, single-port register file, 1-bit/cycle shifter \\
-Process / shuttle & SkyWater SKY130A, \sig{sky130\_fd\_sc\_hd} cells; Tiny Tapeout ttsky27a \\
-Clock & 30\,MHz on silicon; timing closed at 25\,ns (40\,MHz) proposed for margin \\
+Microarchitecture & Multi-cycle, one shared 32-bit adder, single-port register file (rs1 read during fetch), 1-bit/cycle shifter \\
+Process / rules & SkyWater SKY130A, \sig{sky130\_fd\_sc\_hd} cells; Tiny Tapeout ttsky27a template (not submitted) \\
+Clock & 30\,MHz target; timing closed at 25\,ns (40\,MHz) proposed for margin \\
 Memory & External: 16\,MB SPI flash (code) + 2 $\times$ 8\,MB PSRAM (data), 1-bit SPI, SCK = 15\,MHz \\
 Peripherals & GPIO (7 out, 8 in), UART 8N1 at 115\,200 baud, 32-bit timer \\
 Size estimate & $\approx$4.1k generic cells; target 2$\times$2 tiles, 3$\times$2 likely \\
-Performance & $\approx$133 clocks per ALU instruction ($\approx$0.22 MIPS at 30\,MHz) \\
+Performance & $\approx$132 clocks per ALU instruction ($\approx$0.23 MIPS at 30\,MHz) \\
 \bottomrule
 \end{tabularx}
 \caption{Key figures.}
@@ -158,7 +164,11 @@ Pin & Dir & Function \\
 
 \subsection{External hardware}
 
-The finished chip is used on two boards from the Tiny Tapeout project: the
+\emph{Context only: this project stops at the GDS, so no board is needed. This section
+describes the hardware the design targets, because it fixes the pinout, the memory
+interface and the reset behaviour.}
+
+A Tiny Tapeout chip is used on two boards from the Tiny Tapeout project: the
 \textbf{demo board}, which carries the chip and gives access to every pin, and the
 \textbf{QSPI Pmod}, a small plug-in memory board that holds the program and data.
 
@@ -517,7 +527,10 @@ J & \multicolumn{4}{c|}{imm[20|10:1|11|19:12]} & rd & opcode & JAL \\
   % decode and register read
   \draw[w] (ir.north) |- (dec.west);
   \draw[w] (ir.east) -- (4.2,0.8);
-  \node[font=\scriptsize] at (3.75,0.5) {rs1 rs2 rd};
+  \node[font=\scriptsize] at (3.75,0.5) {rs2, rd};
+  \fill (3.6,-0.45) circle (1.5pt);
+  \draw[w,accent] (3.6,-0.45) -- (4.2,-0.45);
+  \node[lab,text=accent,anchor=east] at (3.55,-0.45) {rs1 (FETCH)};
   \draw[w] (6.2,0.8) -- (A.west);
   \draw[w] (6.2,-0.8) -- (B.west);
   % operand muxes
@@ -537,7 +550,7 @@ J & \multicolumn{4}{c|}{imm[20|10:1|11|19:12]} & rd & opcode & JAL \\
   \draw[w] (5.2,-3.6) -- (ld.south);
   \draw[w] (ld.east) -- node[lab,pos=0.5]{load data} (13.3,-2.4) -- (13.3,-1.4);
 \end{tikzpicture}}
-\caption{Datapath. Five multiplexers (next-PC, address, operand A, operand B, write-back) set by the control FSM make one adder serve every instruction. The ALU result goes straight into the write-back mux. Not drawn: A $\rightarrow$ write-back (shift result) and B $\rightarrow$ memory write data.}
+\caption{Datapath. Five multiplexers (next-PC, address, operand A, operand B, write-back) set by the control FSM make one adder serve every instruction. The register file has one read port: in the last FETCH cycle it is addressed by the rs1 field of the incoming word on the memory bus (red), so A is loaded together with IR; afterwards it is addressed by the rs2 field of IR. The ALU result goes straight into the write-back mux. Not drawn: A $\rightarrow$ write-back (shift result) and B $\rightarrow$ memory write data.}
 \end{figure}
 
 \begin{table}[H]
@@ -570,20 +583,18 @@ sign, corrected when the operand signs differ.
 
 \begin{figure}[H]
 \centering
-\begin{tikzpicture}[
+\begin{tikzpicture}[yscale=0.8,
   st/.style={draw,thick,rounded corners=3pt,minimum width=18mm,minimum height=8mm,font=\small\bfseries,fill=soft},
   w/.style={->,thick}, lab/.style={font=\scriptsize},
   >={Stealth[length=2mm]}]
   \node[st,fill=accent!10] (f) at (0,0) {FETCH};
-  \node[st] (r1) at (3,0) {RS1};
-  \node[st] (r2) at (6,0) {RS2};
+  \node[st] (r2) at (4.5,0) {RS2};
   \node[st] (ex) at (9,0) {EXEC};
   \node[st] (sh) at (2.5,-2.6) {SHIFT};
   \node[st] (br) at (5.5,-2.6) {BRANCH};
   \node[st] (me) at (8.5,-2.6) {MEM};
   \node[st] (ha) at (12,-2.6) {HALT};
-  \draw[w] (f) -- node[lab,above]{done} (r1);
-  \draw[w] (r1) -- (r2);
+  \draw[w] (f) -- node[lab,above]{done, A $\leftarrow$ rs1} (r2);
   \draw[w] (r2) -- (ex);
   \draw[w] (ex.north) -- ++(0,0.7) -| node[lab,pos=0.25,above]{ALU, LUI, AUIPC, JAL, JALR, branch not taken} (f.north);
   \draw[thick] (ex.south) -- (9,-1.3);
@@ -601,27 +612,27 @@ sign, corrected when the operand signs differ.
   \path (me) edge[w,loop right,looseness=4] node[lab,right]{busy} (me);
   \path (ha) edge[w,loop right,looseness=4] (ha);
 \end{tikzpicture}
-\caption{Control FSM. Every instruction passes FETCH, RS1, RS2 and EXEC; helper states finish the instructions that need a second use of the adder, a serial shift or a memory access.}
+\caption{Control FSM. Every instruction passes FETCH, RS2 and EXEC (rs1 is read in the last FETCH cycle); helper states finish the instructions that need a second use of the adder, a serial shift or a memory access.}
 \end{figure}
 
 \begin{table}[H]
 \centering
 \small
-\begin{tabularx}{\textwidth}{@{}lLl@{}}
+\begin{tabularx}{\textwidth}{@{}lLrr@{}}
 \toprule
-State & Action & Clocks \\
+State & Action & Duration (\sig{clk} cycles) & Time at 30\,MHz \\
 \midrule
-FETCH & 4-byte SPI read at PC $\rightarrow$ IR & 130 \\
-RS1 & Register file reads rs1 $\rightarrow$ A & 1 \\
-RS2 & Register file reads rs2 $\rightarrow$ B & 1 \\
-EXEC & ALU operation, write rd, next PC; or branch to a helper state & 1 \\
-SHIFT & A shifts 1 bit per clock while cnt counts down, then rd $\leftarrow$ A & amount + 1 \\
-BRANCH & PC $\leftarrow$ PC + imm (taken branch) & 1 \\
-MEM & SPI read/write of $n$ bytes at A ($2 + 2(32 + 8n)$ clocks), or one-cycle I/O access & 82 / 98 / 130, or 1 \\
-HALT & Idle until reset & --- \\
+FETCH & 4-byte SPI read at PC $\rightarrow$ IR. In the last cycle the register file, addressed by the rs1 field of the incoming word, also loads rs1 $\rightarrow$ A & 130 & 4.33\,$\mu$s \\
+RS2 & Register file reads rs2 $\rightarrow$ B & 1 & 33.3\,ns \\
+EXEC & ALU operation, write rd, next PC; or branch to a helper state & 1 & 33.3\,ns \\
+SHIFT & A shifts 1 bit per cycle while cnt counts down, then rd $\leftarrow$ A & $k + 1$ & $(k+1) \times 33.3$\,ns \\
+BRANCH & PC $\leftarrow$ PC + imm (taken branch) & 1 & 33.3\,ns \\
+MEM & SPI read/write of $n$ = 1, 2 or 4 bytes at A ($2 + 2(32 + 8n)$ cycles) & 82 / 98 / 130 & 2.73 / 3.27 / 4.33\,$\mu$s \\
+    & or I/O register access & 1 & 33.3\,ns \\
+HALT & Idle until reset & --- & --- \\
 \bottomrule
 \end{tabularx}
-\caption{States and their duration.}
+\caption{States and their duration, in cycles of the system clock \sig{clk} (one cycle = 33.3\,ns at 30\,MHz). $k$ is the shift amount, 0--31.}
 \end{table}
 
 \subsection{Performance}
@@ -630,13 +641,13 @@ HALT & Idle until reset & --- \\
 \small
 \begin{tabular}{@{}lrr@{}}
 \toprule
-Instruction class & Clocks & Time at 30\,MHz \\
+Instruction class & \sig{clk} cycles & Time at 30\,MHz \\
 \midrule
-ALU, LUI, AUIPC, JAL, JALR, branch not taken & 133 & 4.4\,$\mu$s \\
-Branch taken & 134 & 4.5\,$\mu$s \\
-Shift by $k$ & $134 + k$ & 4.5--5.5\,$\mu$s \\
-I/O load or store & 134 & 4.5\,$\mu$s \\
-Byte / half / word load or store to SPI memory & 215 / 231 / 263 & 7.2 / 7.7 / 8.8\,$\mu$s \\
+ALU, LUI, AUIPC, JAL, JALR, branch not taken & 132 & 4.4\,$\mu$s \\
+Branch taken & 133 & 4.4\,$\mu$s \\
+Shift by $k$ & $133 + k$ & 4.4--5.5\,$\mu$s \\
+I/O load or store & 133 & 4.4\,$\mu$s \\
+Byte / half / word load or store to SPI memory & 214 / 230 / 262 & 7.1 / 7.7 / 8.7\,$\mu$s \\
 \bottomrule
 \end{tabular}
 \caption{Cycle counts. About 98\,\% of an ALU instruction is the instruction fetch over SPI, which is why a faster (pipelined) core would not help.}
@@ -644,6 +655,109 @@ Byte / half / word load or store to SPI memory & 215 / 231 / 263 & 7.2 / 7.7 / 8
 
 %=====================================================================
 \section{SPI memory controller (\texttt{spi\_mem.v})}
+
+\subsection{How SPI works}
+
+\textbf{SPI} (Serial Peripheral Interface) is a simple way for one chip to exchange data
+with another over a few wires, one bit at a time. It is the most common interface for
+small flash and RAM chips, because it needs only four pins however large the memory is.
+One side is the \textbf{master}, which starts every transfer and generates the clock; the
+other side is the \textbf{slave}. In this design the RV32E chip is the master and the flash
+and PSRAMs are slaves.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}lllL@{}}
+\toprule
+Signal & Direction & Pin & Meaning \\
+\midrule
+SCK  & master $\rightarrow$ slave & \sig{uio[3]} & Serial clock. One pulse moves one bit in each direction. \\
+MOSI & master $\rightarrow$ slave & \sig{uio[1]} & Master Out, Slave In: command, address and write data. \\
+MISO & slave $\rightarrow$ master & \sig{uio[2]} & Master In, Slave Out: read data. \\
+CS\# & master $\rightarrow$ slave & \sig{uio[0,6,7]} & Chip select, active low. One per slave; a transfer lasts while it is low. \\
+\bottomrule
+\end{tabularx}
+\caption{The four SPI signals.}
+\end{table}
+
+\paragraph{Two shift registers in a ring.}
+Inside, both sides hold a shift register. On each SCK pulse the master shifts its top
+bit out on MOSI and the slave shifts its top bit out on MISO, and each takes in the
+other's bit at the bottom. After 8 pulses the two have swapped a byte. Data therefore
+always moves in both directions at once; a side that has nothing to say just sends
+bits that the other ignores.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  reg/.style={draw,thick,fill=soft,minimum width=6mm,minimum height=6mm,font=\scriptsize},
+  >={Stealth[length=2mm]}]
+  % master
+  \draw[thick,rounded corners=3pt,fill=accent!8] (-0.4,-0.9) rectangle (5.2,1.5);
+  \node[font=\small\bfseries,anchor=west] at (-0.3,1.15) {Master (this chip, \texttt{spi\_mem})};
+  \foreach \i in {0,...,7} \node[reg] (m\i) at (0.3+\i*0.6,0) {};
+  \node[font=\tiny] at (m0.north) [above] {MSB};
+  \node[font=\tiny] at (m7.north) [above] {LSB};
+  % slave
+  \draw[thick,rounded corners=3pt] (8.8,-0.9) rectangle (14.4,1.5);
+  \node[font=\small\bfseries,anchor=west] at (8.9,1.15) {Slave (flash or PSRAM)};
+  \foreach \i in {0,...,7} \node[reg] (s\i) at (9.5+\i*0.6,0) {};
+  \node[font=\tiny] at (s0.north) [above] {MSB};
+  \node[font=\tiny] at (s7.north) [above] {LSB};
+  % MOSI: master MSB out (left) ... route over to slave LSB in (right)
+  \draw[->,thick,accent] (m0.west) -- ++(-0.5,0) |- (6.95,-1.4) node[below,font=\scriptsize]{MOSI}
+        -| ([xshift=4mm]s7.east) -- (s7.east);
+  % MISO: slave MSB out -> master LSB in
+  \draw[->,thick] (s0.west) -- ++(-0.4,0) |- (6.95,-0.45) node[above,font=\scriptsize]{MISO} -| ([xshift=4mm]m7.east) -- (m7.east);
+  % SCK and CS
+  \draw[->,thick] (5.2,0.75) -- node[above,font=\scriptsize]{SCK} (8.8,0.75);
+  \draw[->,thick] (5.2,1.25) -- node[above,font=\scriptsize]{CS\#} (8.8,1.25);
+\end{tikzpicture}
+\caption{SPI as two shift registers joined in a ring. Each SCK pulse shifts both
+registers by one bit: the master's MSB goes to the slave on MOSI while the slave's
+MSB comes back on MISO. Bits travel most-significant first.}
+\end{figure}
+
+\paragraph{Clock modes.}
+SPI has four \emph{modes}, set by two choices: whether SCK idles low or high (CPOL),
+and whether data is read on the first or second edge of each pulse (CPHA). Both sides
+must use the same mode. This design uses \textbf{mode 0}: SCK idles low, the sender
+changes data while SCK is low, and the receiver reads it on the rising edge. Mode 0 is
+supported by every common SPI memory.
+
+\paragraph{Several devices on one bus.}
+SCK, MOSI and MISO are shared by all three memories; each memory has its own chip-select
+line. Only the memory whose CS\# is low listens and drives MISO; the others ignore SCK and
+leave MISO undriven. Pulling CS\# high again ends the transfer, and the next transfer
+starts from scratch.
+
+\paragraph{Commands.}
+SPI itself only moves bits; the meaning comes from the memory chip. A memory expects
+each transfer to start with a one-byte \emph{command}, usually followed by an address:
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}llL@{}}
+\toprule
+Command & Name & Sequence on the wires (after CS\# goes low) \\
+\midrule
+\texttt{0x03} & Read  & master sends \texttt{0x03} + 24-bit address; the memory then sends bytes from that address for as long as SCK keeps running \\
+\texttt{0x02} & Write & master sends \texttt{0x02} + 24-bit address + the bytes to store (PSRAM only; flash writes need erase and are not used) \\
+\bottomrule
+\end{tabularx}
+\caption{The two memory commands this design uses. Flash and PSRAM support many more
+(fast read, quad modes, erase, ID); they are not needed here.}
+\end{table}
+
+\paragraph{Single, dual and quad SPI.}
+Plain SPI moves one bit per clock. \emph{Quad} SPI (QSPI) turns MOSI, MISO and two extra
+pins (SD2, SD3) into four bidirectional data lines and moves four bits per clock. The
+QSPI Pmod supports both. This design uses plain single-bit SPI because the controller is
+much smaller; the price is about four times longer memory accesses.
+
+\subsection{How \texttt{spi\_mem} uses SPI}
 
 Each bus access becomes one SPI transaction (mode 0, SCK = clk/2):
 \begin{itemize}
@@ -681,6 +795,45 @@ SCK-high phase.
   \draw[<->,mute] (7.8,-3.7) -- node[below,font=\scriptsize]{32 bits received} (13.4,-3.7);
 \end{tikzpicture}
 \caption{4-byte read from PSRAM A (SCK pulses not to scale). 64 bits $\times$ 2 clocks + 2 = 130 clocks.}
+\end{figure}
+
+A write uses the same frame with command \texttt{0x02}. After the 32nd bit (command and
+address sent), \texttt{spi\_mem} reloads its shift register \texttt{sr} with the store data
+\texttt{wdata}, byte-swapped so that the byte at the lowest address goes out first. MOSI
+then carries the data and MISO is ignored.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \foreach \n/\y in {CS1/0,SCK/-1,MOSI/-2,MISO/-3} \node[anchor=east,font=\small\ttfamily] at (-0.2,\y) {\n};
+  \draw[thick] (0,0.25) -- (0.6,0.25) -- (0.6,-0.25) -- (13.4,-0.25) -- (13.4,0.25) -- (14,0.25);
+  \draw[thick] (0,-1.25) -- (0.8,-1.25);
+  \foreach \i in {0,...,30} {
+    \pgfmathsetmacro{\x}{0.8+\i*0.4}
+    \draw[thick] (\x,-1.25) -- (\x,-0.75) -- (\x+0.2,-0.75) -- (\x+0.2,-1.25) -- (\x+0.4,-1.25);}
+  \draw[thick] (13.2,-1.25) -- (14,-1.25);
+  \busseg{0.8}{3.6}{-2}{cmd 0x02}
+  \busseg{3.6}{7.8}{-2}{address (24 bits)}
+  \busseg{7.8}{9.2}{-2}{byte 0}
+  \busseg{9.2}{10.6}{-2}{byte 1}
+  \busseg{10.6}{12.0}{-2}{byte 2}
+  \busseg{12.0}{13.4}{-2}{byte 3}
+  \draw[thick,mute] (0,-3) -- (13.4,-3);
+  \node[font=\scriptsize,mute,fill=white,inner sep=1pt] at (7.1,-3) {not driven by the PSRAM; ignored};
+  \draw[<->,mute] (0.8,-3.7) -- node[below,font=\scriptsize]{32 bits: command + address} (7.8,-3.7);
+  \draw[<->,mute] (7.8,-3.7) -- node[below,font=\scriptsize]{32 bits: data} (13.4,-3.7);
+  \draw[->,accent,thick] (7.8,0.75) -- (7.8,-1.6);
+  \node[font=\scriptsize,accent,anchor=south,align=center] at (7.8,0.75) {\texttt{spi\_mem} reloads its shift register \texttt{sr}\\with the store data \texttt{wdata} (byte-swapped)};
+\end{tikzpicture}
+\caption{4-byte write (\texttt{sw}) to PSRAM A (SCK pulses not to scale). For the first
+32 bits the 32-bit shift register \texttt{sr} in \texttt{spi\_mem} holds the command and
+address. After bit 31 has been sent, \texttt{spi\_mem} reloads \texttt{sr} with the store
+data: \texttt{sr <= \{wdata[7:0], wdata[15:8], wdata[23:16], wdata[31:24]\}}
+(\texttt{spi\_mem.v}, line 82). It then keeps shifting \texttt{sr[31]} out on MOSI, so the
+data bytes follow the address without a gap. Byte 0 is
+\texttt{wdata[7:0]}, the byte at the lowest address; each byte is sent most-significant
+bit first. Same length as a read: 64 bits $\times$ 2 clocks + 2 = 130 clocks. A byte or
+half-word store simply stops after byte 0 or byte 1 (40 or 48 bits).}
 \end{figure}
 
 Timing at 30\,MHz: SCK = 15\,MHz (below the 33\,MHz output-pad and PSRAM read limits);
@@ -802,14 +955,14 @@ int main(void) {
   \node[s,fill=accent!10,text width=30mm] (e) at (11.2,0) {LibreLane 3.0.17\\Yosys $\rightarrow$ OpenROAD\\$\rightarrow$ OpenSTA $\rightarrow$ Magic/\\Netgen/KLayout};
   \node[s] (f) at (11.2,-2) {GDS};
   \node[s] (g) at (7.8,-2) {Gate-level\\simulation};
-  \node[s] (h) at (5.2,-2) {GitHub CI\\precheck};
-  \node[s] (i) at (2.6,-2) {Submit\\ttsky27a};
-  \node[s] (j) at (0,-2) {Fab, then\\bring-up};
+  \node[s] (h) at (5.2,-2) {TT precheck\\(local + CI)};
+  \node[s,fill=accent!25,font=\scriptsize\bfseries] (i) at (2.6,-2) {Clean GDS\\end of project};
+  \node[s,draw=mute,dashed,fill=white,text=mute] (j) at (0,-2) {Fab, bring-up\\(not done)};
   \draw[w] (a) -- (b); \draw[w] (b) -- (c); \draw[w] (c) -- (d); \draw[w] (d) -- (e);
-  \draw[w] (e) -- (f); \draw[w] (f) -- (g); \draw[w] (g) -- (h); \draw[w] (h) -- (i); \draw[w] (i) -- (j);
+  \draw[w] (e) -- (f); \draw[w] (f) -- (g); \draw[w] (g) -- (h); \draw[w] (h) -- (i); \draw[w,mute,dashed] (i) -- (j);
   \draw[w,mute] (d.north) to[bend right=25] node[above,font=\scriptsize]{bugs} (b.north);
 \end{tikzpicture}
-\caption{RTL-to-GDS flow. Everything from synthesis to GDS runs inside the LibreLane Docker image.}
+\caption{RTL-to-GDS flow. Everything from synthesis to GDS runs inside the LibreLane Docker image. The project ends at a clean GDS that passes DRC, LVS, timing and the Tiny Tapeout precheck; fabrication and bring-up are out of scope.}
 \end{figure}
 
 \begin{table}[H]
@@ -844,19 +997,20 @@ SKY130 area comes from the first LibreLane run and decides between 2$\times$2 an
 
 \subsection{Risks}
 \begin{itemize}
-\item \textbf{Area}: may need 3$\times$2 tiles. Fall-backs: narrower PC, 24-bit timer, latch-based register file.
+\item \textbf{Area}: may need 3$\times$2 tiles (still within Tiny Tapeout's limits). Fall-backs: narrower PC, 24-bit timer, latch-based register file.
 \item \textbf{SPI over the I/O pads}: the MISO round trip must fit in 33\,ns at 30\,MHz.
-\item \textbf{Pmod pinout}: checked against the Tiny Tapeout pinout spec and the Pmod README; still to be checked against the Pmod schematic PDF before submission.
-\item \textbf{In-circuit programming hand-over}: the board must release the bus before releasing reset.
-\item \textbf{No interrupts or traps}: SYSTEM instructions halt; acceptable for a first chip.
-\item \textbf{Verification}: silicon cannot be patched; random ISS-compared tests are the main safety net.
+\item \textbf{Pmod pinout}: checked against the Tiny Tapeout pinout spec and the Pmod README. Matters only on real hardware.
+\item \textbf{In-circuit programming hand-over}: the board must release the bus before releasing reset. Matters only on real hardware.
+\item \textbf{No interrupts or traps}: SYSTEM instructions halt; acceptable for this experiment.
+\item \textbf{Verification}: the aim is a GDS that would work if it were fabricated; random ISS-compared tests are the main safety net.
 \end{itemize}
 
 \subsection{Next steps}
 \begin{enumerate}
 \item Verification environment and tests (on hold by choice until the architecture review is done).
 \item First LibreLane hardening run: area, timing, tile count.
-\item Gate-level simulation, GitHub CI, datasheet (\sig{docs/info.md}), submission.
+\item Datasheet (\sig{docs/info.md}), gate-level simulation, and the Tiny Tapeout precheck run locally and in GitHub CI.
+\item Clean GDS with DRC, LVS and timing passing: \textbf{end of project}. No shuttle submission.
 \end{enumerate}
 
 \appendix
@@ -880,6 +1034,7 @@ File & Contents \\
 \end{tabularx}
 \end{table}
 
+\clearpage
 \section{Abbreviations and glossary}\label{app:glossary}
 Every abbreviation and short name used in this document, grouped by topic. Signal and
 register names are shown in \texttt{typewriter} type.
@@ -900,7 +1055,7 @@ Term & Meaning \\
 \multicolumn{2}{@{}l}{\textbf{Chip, process and board}}\\[2pt]
 ASIC & Application-Specific Integrated Circuit: a custom chip, as opposed to an FPGA or an off-the-shelf part. \\
 CPU & Central Processing Unit: the part that fetches and executes instructions (here \sig{rv\_core}). \\
-TT & Tiny Tapeout: the shared-chip programme this design is submitted to. \\
+TT & Tiny Tapeout: the shared-chip programme whose template and rules this design follows (it is not submitted). \\
 ttsky27a & The Tiny Tapeout shuttle (one manufacturing run of a shared chip) on SkyWater SKY130. \\
 Shuttle & A fabrication run in which many small designs share one die and the mask cost. \\
 Tile & The unit of silicon area a Tiny Tapeout project rents (about 160\,$\times$\,110\,\textmu m); this design needs 2$\times$2 or 3$\times$2. \\
@@ -954,7 +1109,7 @@ PC & Program Counter: address of the instruction being executed. \\
 IR & Instruction Register: holds the fetched 32-bit instruction. \\
 ALU & Arithmetic Logic Unit: computes add, subtract, compare and logic results. \\
 FSM & Finite-State Machine: the controller that steps the core through its states. \\
-FSM states & FETCH (read instruction), RS1 / RS2 (read source registers), EXEC (execute), SHIFT (shift one bit per cycle), BRANCH (compute branch target), MEM (wait for a load or store), HALT (stopped until reset). \\
+FSM states & FETCH (read instruction, and rs1 in its last cycle), RS2 (read the second source register), EXEC (execute), SHIFT (shift one bit per cycle), BRANCH (compute branch target), MEM (wait for a load or store), HALT (stopped until reset). \\
 \sig{a}, \sig{b} & Operand registers that hold rs1 and rs2 (or an address) between states. \\
 \sig{cnt} & Shift counter: bits still to shift. \\
 Multi-cycle & Each instruction takes several clock cycles and reuses one adder, instead of a pipeline. \\

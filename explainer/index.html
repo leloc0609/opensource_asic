@@ -235,7 +235,7 @@ function simulate(p) {
   const rn = i => 'x' + (i & 15);
   const wr = (i, v) => { if (i & 15) reg[i & 15] = v >>> 0; };
   // Peripheral state. Times are absolute clock counts since the instruction began.
-  const io = {txEnd: p.busy ? 133 + p.busy : 0, rxValid: true, rxData: RX0, div: DIV0, tbase: T0};
+  const io = {txEnd: p.busy ? 132 + p.busy : 0, rxValid: true, rxData: RX0, div: DIV0, tbase: T0};
   const elapsed = () => steps.reduce((t, x) => t + x.c, 0);
   const push = (s, c, on, txt, v = {}, hit = null, kind = null) => {
     const C = elapsed() + c;
@@ -245,26 +245,22 @@ function simulate(p) {
   };
   const usesRs1 = !['U','J'].includes(p.f), usesRs2 = ['R','S','B'].includes(p.f);
 
-  // FETCH
+  // FETCH (also reads rs1 in its last cycle)
   const pc0 = pc;
   ir = w;
-  push('FETCH', 130, ['pc','w_pc_amux','amux','w_amux_bus','w_bus','w_bus_spi','spi','w_spi_pmod','pmod','w_bus_ir','ir'],
-    `The address mux picks <b>PC = ${h8(pc0)}</b>. Bit 31 is 0, so the request goes to <b>spi_mem</b>; bits 25:24 are 00, so it pulls <b>CS0 (flash)</b> low. It sends command 0x03 and the 24-bit address, then clocks in 4 bytes: 64 bits × 2 clocks + 2 = <b>130 cycles</b>. The word lands in <b>IR = ${h8(w)}</b>.`,
-    {amux: 'pc', spi: ['CS0 flash', 'read 4 bytes'], pmod: '0x03 + addr → 4 bytes', ir: h8(w)}, null, 'spi');
-
-  // RS1
   a = rx(d.rs1);
-  push('RS1', 1, ['ir','w_ir_rf','rf','w_rf_a','ra'],
-    usesRs1
-      ? `IR bits 19:15 = ${d.rs1}, so the register file’s single read port reads <b>${rn(d.rs1)}</b>${(d.rs1 & 15) === 0 ? ' (x0 always reads 0)' : ''} into <b>A = ${fmt(a)}</b>.`
-      : `This format has no rs1: bits 19:15 belong to the immediate. The read still happens (A = ${fmt(a)}) and is simply ignored. That is simpler than adding logic to skip it.`,
-    {rf: 'read ' + rn(d.rs1), ra: fmt(a)});
+  push('FETCH', 130, ['pc','w_pc_amux','amux','w_amux_bus','w_bus','w_bus_spi','spi','w_spi_pmod','pmod','w_bus_ir','ir','rf','w_rf_a','ra'],
+    `The address mux picks <b>PC = ${h8(pc0)}</b>. Bit 31 is 0, so the request goes to <b>spi_mem</b>; bits 25:24 are 00, so it pulls <b>CS0 (flash)</b> low. It sends command 0x03 and the 24-bit address, then clocks in 4 bytes: 64 bits × 2 clocks + 2 = <b>130 cycles</b>. The word lands in <b>IR = ${h8(w)}</b>. ` +
+    (usesRs1
+      ? `In that same last cycle the register file is already addressed by bits 19:15 of the <i>incoming</i> word (${d.rs1}), so <b>${rn(d.rs1)}</b>${(d.rs1 & 15) === 0 ? ' (x0 always reads 0)' : ''} goes into <b>A = ${fmt(a)}</b> together with IR. This saves a separate RS1 cycle without a second read port.`
+      : `In that same last cycle the register file reads the register named by bits 19:15 of the incoming word into A (${fmt(a)}). This format has no rs1, so the value is simply ignored.`),
+    {amux: 'pc', spi: ['CS0 flash', 'read 4 bytes'], pmod: '0x03 + addr → 4 bytes', ir: h8(w), rf: 'read ' + rn(d.rs1), ra: fmt(a)}, null, 'spi');
 
   // RS2
   b = rx(d.rs2);
   push('RS2', 1, ['ir','w_ir_rf','rf','w_rf_b','rb'],
     usesRs2
-      ? `IR bits 24:20 = ${d.rs2}, so the same read port now reads <b>${rn(d.rs2)}</b> into <b>B = ${fmt(b)}</b>. One port used twice is half the multiplexer of two ports.`
+      ? `IR bits 24:20 = ${d.rs2}, so the register file’s single read port now reads <b>${rn(d.rs2)}</b> into <b>B = ${fmt(b)}</b>. rs1 was already read during FETCH, so this is the only read cycle.`
       : `This format has no rs2: bits 24:20 belong to the immediate. The read is harmless (B = ${fmt(b)}) and the value is not used.`,
     {rf: 'read ' + rn(d.rs2), rb: fmt(b)});
 
@@ -566,7 +562,7 @@ const FIELDS = {
   J: [[31,12,'imm[20|10:1|11|19:12]','imm'],[11,7,'rd','reg'],[6,0,'opcode','op']],
 };
 const OPN = {0x03:'LOAD',0x13:'OP-IMM',0x17:'AUIPC',0x23:'STORE',0x33:'OP',0x37:'LUI',0x63:'BRANCH',0x67:'JALR',0x6f:'JAL',0x73:'SYSTEM'};
-const STATES = ['FETCH','RS1','RS2','EXEC','SHIFT','BRANCH','MEM','HALT'];
+const STATES = ['FETCH','RS2','EXEC','SHIFT','BRANCH','MEM','HALT'];
 
 function drawEncoding(p) {
   const w = p.w, d = decode(w);
