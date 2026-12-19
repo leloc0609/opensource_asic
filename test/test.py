@@ -15,6 +15,7 @@ models only (so the tests also run on the gate-level netlist):
   * GPIO outputs, UART bytes sent, and memory-model protocol errors.
 """
 
+import os
 import random
 
 import cocotb
@@ -62,7 +63,10 @@ class Harness:
         dut = self.dut
         cocotb.start_soon(Clock(dut.clk, CLK_PS, unit="ps").start())
         dut.ena.value = 1
-        dut.ui_in.value = ui_in    # bit 3 = UART RX, idle high
+        self.ui_in = ui_in
+        # bit 3 = UART RX, idle high. Bit 7 is the DFT test-mode strap, latched
+        # while rst_n is low, so hold it low until run() releases reset.
+        dut.ui_in.value = ui_in & 0x7F
         dut.rst_n.value = 0
         dut.clear_models.value = 1     # fresh memories for every test
         await ClockCycles(dut.clk, 2)
@@ -102,6 +106,7 @@ class Harness:
         cocotb.start_soon(self._uart_rx())
         await FallingEdge(dut.clk)
         dut.rst_n.value = 1
+        dut.ui_in.value = self.ui_in
         waited = 0
         while True:
             n = len(self.spi)
@@ -609,3 +614,43 @@ async def test_random_4(dut):
 @cocotb.test()
 async def test_random_long(dut):
     await _random(dut, 42, 2000)
+
+
+# --------------------------------------------------------------------------
+# DFT: scan chain (netlist runs only: GATES=dft, synth or yes; the RTL has no chain)
+
+SCAN_LEN = 824   # 801 internal flip-flops + 23 boundary-scan cells
+
+
+@cocotb.test(skip=os.environ.get("GATES") not in ("dft", "synth", "yes"))  # netlists only
+async def test_scan_shift(dut):
+    """Strap test mode, then shift a random stream through the whole chain.
+
+    Pins: ui_in[7] = test-mode strap (latched while rst_n is low),
+    ui_in[6] = shift enable, ui_in[5] = scan in, uo_out[7] = scan out.
+    """
+    cocotb.start_soon(Clock(dut.clk, CLK_PS, unit="ps").start())
+    dut.ena.value = 1
+    dut.clear_models.value = 0
+    dut.rst_n.value = 0
+    dut.ui_in.value = 0x80                  # strap test mode
+    await ClockCycles(dut.clk, 3)
+    await FallingEdge(dut.clk)
+    dut.rst_n.value = 1                      # boundary cells have async reset
+    dut.ui_in.value = 0x80
+    await ClockCycles(dut.clk, 2)
+
+    rng = random.Random(7)
+    stream = [rng.getrandbits(1) for _ in range(3 * SCAN_LEN)]
+    want = [str(b) for b in stream]
+    seen = []
+    for b in stream:
+        await FallingEdge(dut.clk)
+        seen.append(str(dut.uo_out.value)[0])   # uo_out[7]; X until flushed
+        dut.ui_in.value = 0x80 | 0x40 | (b << 5)   # test, shift, sin
+
+    # scan out must replay scan in, delayed by exactly one clock per scan cell
+    n = 2 * SCAN_LEN
+    delays = [d for d in range(1, 2 * SCAN_LEN) if seen[d:d + n] == want[:n]]
+    assert delays == [SCAN_LEN], f"scan delay {delays}, want [{SCAN_LEN}]"
+    dut._log.info(f"scan chain: {SCAN_LEN} cells, {n} bits replayed on scan out")

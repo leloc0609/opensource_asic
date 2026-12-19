@@ -18,3 +18,7 @@ design_doc/*.log
 
 # Local SKY130 synthesis output (synth/run.sh)
 synth/out/
+dft/out/
+# pyverilog parser tables (written by Fault)
+parser.out
+parsetab.py

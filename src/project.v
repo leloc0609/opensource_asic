@@ -24,6 +24,14 @@
  *     uio[4] SD2 (=1)    uio[5] SD3 (=1)   uio[6] CS1 RAM A       uio[7] CS2 RAM B
  *   While rst_n is low, all uio pins are inputs, so the demo board's
  *   microcontroller can program the flash / PSRAM in-circuit.
+ *
+ * Scan test (DFT)
+ *   The logic is rv32_soc (src/rv32_soc.v); the chip is built from
+ *   rv32_soc_scan (src/rv32_soc_scan.v), the same design with an 824-bit scan
+ *   chain inserted by Fault (dft/run.sh). ui_in[7] high while rst_n is low
+ *   enters test mode until the next reset: then ui_in[6] = shift enable,
+ *   ui_in[5] = scan in, uo_out[7] = scan out, clocked by clk.
+ *   Keep ui_in[7] low during reset for normal operation.
  */
 
 `default_nettype none
@@ -39,138 +47,37 @@ module tt_um_leloc0609_rv32 (
     input  wire       rst_n     // reset_n - low to reset
 );
 
-  // Register reset so the whole design sees a clean synchronous reset.
-  reg rst_n_q;
-  always @(posedge clk) rst_n_q <= rst_n;
+  wire [7:0] uo;
+  wire       spi_sck, spi_mosi, bus_en;
+  wire [2:0] spi_cs_n;
 
-  // ---------------------------------------------------------------------
-  // CPU
-  // ---------------------------------------------------------------------
-  wire        mem_req, mem_we, mem_done, halted;
-  wire [1:0]  mem_size;
-  wire [31:0] mem_addr, mem_wdata, mem_rdata;
+  // Test mode: sampled from ui_in[7] while reset is held, kept until next reset.
+  reg  test_mode;
+  wire sout;
+  always @(posedge clk) if (!rst_n) test_mode <= ui_in[7];
 
-  rv_core #(.NUM_REGS(16)) cpu (
-      .clk      (clk),
-      .rst_n    (rst_n_q),
-      .mem_req  (mem_req),
-      .mem_we   (mem_we),
-      .mem_size (mem_size),
-      .mem_addr (mem_addr),
-      .mem_wdata(mem_wdata),
-      .mem_rdata(mem_rdata),
-      .mem_done (mem_done),
-      .halted   (halted)
-  );
-
-  // ---------------------------------------------------------------------
-  // I/O register block (address bit 31 set)
-  // ---------------------------------------------------------------------
-  localparam IO_GPIO_OUT    = 3'd0;
-  localparam IO_GPIO_IN     = 3'd1;
-  localparam IO_UART_DATA   = 3'd2;
-  localparam IO_UART_STATUS = 3'd3;
-  localparam IO_UART_DIV    = 3'd4;
-  localparam IO_TIMER       = 3'd5;
-
-  wire       io_sel = mem_addr[31];
-  wire [2:0] io_reg = mem_addr[4:2];
-  wire       io_wr  = mem_req & io_sel & mem_we;
-  wire       io_rd  = mem_req & io_sel & !mem_we;
-
-  // GPIO
-  reg [7:0] gpio_out;
-  reg [7:0] gpio_in_meta, gpio_in;  // 2-flop synchroniser for ui_in
-
-  // UART
-  reg  [15:0] uart_div;
-  wire        uart_tx, uart_tx_busy, uart_rx_valid;
-  wire [7:0]  uart_rx_data;
-  wire        uart_wr    = io_wr & (io_reg == IO_UART_DATA);
-  wire        uart_stall = uart_wr & uart_tx_busy;  // hold the CPU until TX is free
-
-  // Timer
-  reg [31:0] timer;
-
-  always @(posedge clk) begin
-    gpio_in_meta <= ui_in;
-    gpio_in      <= gpio_in_meta;
-
-    if (!rst_n_q) begin
-      gpio_out <= 8'b0;
-      uart_div <= 16'd260;
-      timer    <= 32'b0;
-    end else begin
-      if (io_wr && io_reg == IO_GPIO_OUT) gpio_out <= mem_wdata[7:0];
-      if (io_wr && io_reg == IO_UART_DIV) uart_div <= mem_wdata[15:0];
-      if (io_wr && io_reg == IO_TIMER)    timer    <= mem_wdata;
-      else                                timer    <= timer + 32'd1;
-    end
-  end
-
-  uart uart0 (
+  rv32_soc_scan soc (
       .clk     (clk),
-      .rst_n   (rst_n_q),
-      .div     (uart_div),
-      .tx_start(uart_wr & !uart_tx_busy),
-      .tx_data (mem_wdata[7:0]),
-      .tx_busy (uart_tx_busy),
-      .tx      (uart_tx),
-      .rx_in   (gpio_in[3]),
-      .rx_clear(io_rd & (io_reg == IO_UART_DATA)),
-      .rx_data (uart_rx_data),
-      .rx_valid(uart_rx_valid)
-  );
-
-  reg [31:0] io_rdata;
-  always @(*) begin
-    case (io_reg)
-      IO_GPIO_OUT:    io_rdata = {24'b0, gpio_out};
-      IO_GPIO_IN:     io_rdata = {24'b0, gpio_in};
-      IO_UART_DATA:   io_rdata = {24'b0, uart_rx_data};
-      IO_UART_STATUS: io_rdata = {30'b0, uart_rx_valid, uart_tx_busy};
-      IO_UART_DIV:    io_rdata = {16'b0, uart_div};
-      IO_TIMER:       io_rdata = timer;
-      default:        io_rdata = 32'b0;
-    endcase
-  end
-
-  // ---------------------------------------------------------------------
-  // SPI memory
-  // ---------------------------------------------------------------------
-  wire [31:0] spi_rdata;
-  wire        spi_done;
-  wire        spi_sck, spi_mosi;
-  wire [2:0]  spi_cs_n;
-
-  spi_mem spi (
-      .clk     (clk),
-      .rst_n   (rst_n_q),
-      .req     (mem_req & !io_sel),
-      .we      (mem_we),
-      .size    (mem_size),
-      .sel     (mem_addr[25:24]),
-      .addr    (mem_addr[23:0]),
-      .wdata   (mem_wdata),
-      .rdata   (spi_rdata),
-      .done    (spi_done),
+      .rst_n   (rst_n),
+      .ui_in   (ui_in),
+      .spi_miso(uio_in[2]),
+      .uo      (uo),
       .spi_sck (spi_sck),
       .spi_mosi(spi_mosi),
-      .spi_miso(uio_in[2]),
-      .spi_cs_n(spi_cs_n)
+      .spi_cs_n(spi_cs_n),
+      .bus_en  (bus_en),
+      .test    (test_mode),
+      .shift   (test_mode & ui_in[6]),
+      .sin     (ui_in[5]),
+      .sout    (sout),
+      .tck     (clk)
   );
 
-  assign mem_done  = io_sel ? (mem_req & !uart_stall) : spi_done;
-  assign mem_rdata = io_sel ? io_rdata : spi_rdata;
-
-  // ---------------------------------------------------------------------
-  // Pins
-  // ---------------------------------------------------------------------
-  assign uo_out  = {gpio_out[7:5], uart_tx, gpio_out[3:0]};
+  assign uo_out  = {test_mode ? sout : uo[7], uo[6:0]};
   assign uio_out = {spi_cs_n[2], spi_cs_n[1], 1'b1, 1'b1, spi_sck, 1'b0, spi_mosi, spi_cs_n[0]};
   // Release the SPI bus during reset so the board can program the flash.
-  assign uio_oe  = rst_n_q ? 8'b1111_1011 : 8'b0000_0000;
+  assign uio_oe  = bus_en ? 8'b1111_1011 : 8'b0000_0000;
 
-  wire _unused = &{ena, halted, gpio_out[4], mem_addr[30:26], mem_addr[1:0], uio_in[7:3], uio_in[1:0], 1'b0};
+  wire _unused = &{ena, uio_in[7:3], uio_in[1:0], 1'b0};
 
 endmodule

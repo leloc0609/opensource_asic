@@ -34,6 +34,10 @@ Gate-level simulation:
 - After local synthesis (`../synth/run.sh`, see `synth/README.md`):
   `make -B GATES=synth` runs the tests on `synth/out/netlist.v` with the SKY130
   cell models (about 1 minute).
+- Scan netlist (see `dft/README.md`): `make -B GATES=dft` runs the 18 tests on
+  `src/rv32_soc_scan.v` under the RTL top with test mode off, plus `test_scan_shift`
+  (about 9 minutes). `test_scan_shift` runs in every netlist mode (`dft`, `synth`,
+  `yes`) and is skipped on RTL, which uses the stand-in `rv32_soc_scan_rtl.v`.
 - After hardening: copy the netlist to `gate_level_netlist.v` and run
   `make -B GATES=yes` (this is what the CI `gl_test` job does).
 

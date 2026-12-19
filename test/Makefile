@@ -6,7 +6,8 @@ SIM ?= icarus
 FST ?= -fst # Use more efficient FST format
 TOPLEVEL_LANG ?= verilog
 SRC_DIR = $(PWD)/../src
-PROJECT_SOURCES = project.v rv_core.v spi_mem.v uart.v
+# RTL: rv32_soc and its blocks, with an RTL stand-in for the scan netlist
+PROJECT_SOURCES = project.v rv32_soc.v rv_core.v spi_mem.v uart.v
 
 ifeq ($(GATES),synth)
 
@@ -20,11 +21,26 @@ VERILOG_SOURCES += $(PDK_ROOT)/sky130A/libs.ref/sky130_fd_sc_hd/verilog/primitiv
 VERILOG_SOURCES += $(PDK_ROOT)/sky130A/libs.ref/sky130_fd_sc_hd/verilog/sky130_fd_sc_hd.v
 VERILOG_SOURCES += $(PWD)/../synth/out/netlist.v
 
+else ifeq ($(GATES),dft)
+
+# The committed scan netlist (src/rv32_soc_scan.v, from dft/run.sh) under the RTL
+# top, without running synthesis of the whole chip:
+PDK_ROOT				?= $(HOME)/.ciel
+SIM_BUILD				= sim_build/dft
+COMPILE_ARGS    += -DFUNCTIONAL
+COMPILE_ARGS    += -DSIM
+COMPILE_ARGS    += -DUNIT_DELAY=\#1
+VERILOG_SOURCES += $(PDK_ROOT)/sky130A/libs.ref/sky130_fd_sc_hd/verilog/primitives.v
+VERILOG_SOURCES += $(PDK_ROOT)/sky130A/libs.ref/sky130_fd_sc_hd/verilog/sky130_fd_sc_hd.v
+VERILOG_SOURCES += $(SRC_DIR)/project.v
+VERILOG_SOURCES += $(SRC_DIR)/rv32_soc_scan.v
+
 else ifneq ($(GATES),yes)
 
 # RTL simulation:
 SIM_BUILD				= sim_build/rtl
 VERILOG_SOURCES += $(addprefix $(SRC_DIR)/,$(PROJECT_SOURCES))
+VERILOG_SOURCES += $(PWD)/rv32_soc_scan_rtl.v
 
 else
 

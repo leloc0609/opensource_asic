@@ -8,7 +8,7 @@
 \usepackage[margin=2cm]{geometry}
 \usepackage{xcolor}
 \usepackage{tikz}
-\usetikzlibrary{arrows.meta,positioning,fit,calc}
+\usetikzlibrary{arrows.meta,positioning,fit,calc,shapes.geometric}
 \usepackage{booktabs}
 \usepackage{tabularx}
 \usepackage{longtable}
@@ -53,15 +53,15 @@
 \title{\textbf{RV32E Microcontroller for Tiny Tapeout}\\[4pt]
        \large Design document --- \texttt{tt\_um\_leloc0609\_rv32}}
 \author{Le Loc}
-\date{Revision 0.14 --- 19 December 2026}
+\date{Revision 0.16 --- 19 December 2026}
 
 \begin{document}
 \maketitle
 
 
-\textbf{Status.} RTL drafted (\sig{src/project.v}, \sig{rv\_core.v}, \sig{spi\_mem.v}, \sig{uart.v});
+\textbf{Status.} RTL complete (\sig{src/project.v}, \sig{rv32\_soc.v}, \sig{rv\_core.v}, \sig{spi\_mem.v}, \sig{uart.v});
 Verilator \sig{-Wall} lint clean. RTL simulation: 18 tests pass against a reference model
-(Section~\ref{sec:verif}). First hardening run (Section~\ref{sec:run1}): 3$\times$2 tiles; DRC, LVS, the Tiny Tapeout precheck and the gate-level test pass; setup timing still fails in the slow corner at the template's 20\,ns constraint.
+(Section~\ref{sec:verif}). Second hardening run, at 30\,MHz (Section~\ref{sec:run2}): 3$\times$2 tiles; DRC, LVS, the Tiny Tapeout precheck and the gate-level test pass, and setup and hold timing are met in every corner. Scan chain inserted with Fault (Section~\ref{sec:dft}): 824-bit chain; the chip is now built from the scan netlist (third run pending).
 
 \textbf{Scope.} This is an experimental project. It ends at a clean GDS that passes the
 layout and Tiny Tapeout checks; the design will \emph{not} be submitted to a shuttle or fabricated.
@@ -90,7 +90,7 @@ Item & Choice \\
 ISA & RV32E (16 registers), base integer instructions; no M/C/F, no CSRs or interrupts \\
 Microarchitecture & Multi-cycle, one shared 32-bit adder, single-port register file (rs1 read during fetch), 1-bit/cycle shifter \\
 Process / rules & SkyWater SKY130A, \sig{sky130\_fd\_sc\_hd} cells; Tiny Tapeout ttsky27a template (not submitted) \\
-Clock & 30\,MHz target. First run, at the template's 20\,ns: slow corner needs $\approx$24.7\,ns; rerun at 33.3\,ns next \\
+Clock & 30\,MHz (33.3\,ns): met in every corner, worst setup slack +2.3\,ns (slow corner) \\
 Memory & External: 16\,MB SPI flash (code) + 2 $\times$ 8\,MB PSRAM (data), 1-bit SPI, SCK = 15\,MHz \\
 Peripherals & GPIO (7 out, 8 in), UART 8N1 at 115\,200 baud, 32-bit timer \\
 Size & 4\,079 generic / 3\,752 SKY130 cells, 801 flip-flops; 3$\times$2 tiles at 56\,\% utilisation \\
@@ -132,8 +132,9 @@ Performance & $\approx$132 clocks per ALU instruction ($\approx$0.23 MIPS at 30\
 \end{figure}
 
 The core knows nothing about SPI or pins: it asks the bus to read or write 1, 2
-or 4 bytes at an address and waits for \sig{mem\_done}. The top level
-(\sig{project.v}) routes each request by address bit 31.
+or 4 bytes at an address and waits for \sig{mem\_done}. \sig{rv32\_soc.v} routes each
+request by address bit 31. The Tiny Tapeout top level (\sig{project.v}) only maps the
+SoC's signals to pins and adds the scan test mode (Section~\ref{sec:dft}). The chip is built from \sig{rv32\_soc\_scan.v}, the scan-chained netlist of \sig{rv32\_soc}.
 
 %=====================================================================
 \section{External interface}
@@ -148,9 +149,9 @@ Pin & Dir & Function \\
 \midrule
 \sig{clk}, \sig{rst\_n} & in & 30\,MHz clock; active-low reset (registered once inside the chip) \\
 \sig{ui\_in[3]} & in & UART RX (Tiny Tapeout demo-board convention); also readable as GPIO\_IN bit 3 \\
-\sig{ui\_in[7:4,2:0]} & in & General-purpose inputs (GPIO\_IN) \\
+\sig{ui\_in[7:4,2:0]} & in & General-purpose inputs (GPIO\_IN); \sig{ui\_in[7:5]} also scan test (Table~\ref{tab:dftpins}). Keep \sig{ui\_in[7]} low during reset \\
 \sig{uo\_out[4]} & out & UART TX (demo-board convention) \\
-\sig{uo\_out[7:5,3:0]} & out & General-purpose outputs (GPIO\_OUT) \\
+\sig{uo\_out[7:5,3:0]} & out & General-purpose outputs (GPIO\_OUT); \sig{uo\_out[7]} is scan out in test mode \\
 \sig{uio[0]} & out & CS0 --- flash chip select \\
 \sig{uio[1]} & out & MOSI / SD0 \\
 \sig{uio[2]} & in & MISO / SD1 \\
@@ -1138,7 +1139,7 @@ constant.
 \end{tikzpicture}}
 \caption{\label{fig:uartblk}UART after synthesis (pink: registers, grey: logic). 66 flip-flops,
 323 generic gates. Clock and reset not drawn; \sig{ui\_in}, and with it RX, passes a
-2-flop synchroniser in \sig{project.v} first.}
+2-flop synchroniser in \sig{rv32\_soc.v} first.}
 \end{figure}
 
 \subsection{Timer}
@@ -1542,15 +1543,140 @@ Simulation & Icarus Verilog, cocotb 2.1 & Testbench with SPI flash/PSRAM models;
 Lint & Verilator & \texttt{--lint-only -Wall}, currently clean \\
 Synthesis & Yosys & Maps RTL to \sig{sky130\_fd\_sc\_hd} cells: 3\,752 cells in CI; also locally with \sig{synth/run.sh} (Section~\ref{sec:synth}) \\
 Place \& route, CTS & OpenROAD & Floorplan fixed by tile count; 60\,\% placement density \\
-Timing & OpenSTA & Setup and hold across corners; template constraint 20\,ns, to be set to 33.3\,ns \\
+Timing & OpenSTA & Setup and hold across corners; constraint 33.3\,ns (30\,MHz) \\
 DRC, LVS, GDS & Magic, Netgen, KLayout & Zero violations required \\
 Orchestration & LibreLane 3.0.17 & Same version as the ttsky27a CI action \\
+Design for test & Fault 0.10.0 & Scan-chain insertion and random-pattern ATPG (Section~\ref{sec:dft}) \\
 Integration & tt-support-tools, tt-gds-action & Local hardening, precheck, GL test, 3D viewer \\
 Documentation & Tectonic (\LaTeX) & This document \\
 \bottomrule
 \end{tabularx}
 \caption{Open-source tools.}
 \end{table}
+
+%=====================================================================
+\section{Design for test (scan chain)}\label{sec:dft}
+A fabricated chip can have manufacturing defects: a wire shorted to ground or supply, so a
+gate output is stuck at 0 or 1. Functional tests through the pins find few of them, because
+most of the 801 flip-flops cannot be set or read from outside. \emph{Scan} fixes this: a
+multiplexer in front of every flip-flop lets the flip-flops form one long shift register in
+test mode. A tester shifts a pattern in, clocks the chip once in normal mode to capture the
+logic's response, and shifts the result out. \emph{ATPG} (automatic test-pattern generation)
+picks the patterns.
+
+The scan chain is inserted with Fault~0.10.0 on the local machine, and the chip is hardened
+from the result: \sig{info.yaml} lists \sig{project.v} and \sig{rv32\_soc\_scan.v}, the
+scan-chained gate netlist that \sig{dft/run.sh} writes from the RTL.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,font=\small,
+  mux/.style={draw,thick,fill=black!8,rounded corners=2pt,minimum height=1.1cm,minimum width=0.45cm,inner sep=0pt},
+  ff/.style={draw,thick,fill=pink!40,minimum width=0.9cm,minimum height=1.1cm}]
+  \foreach \i/\x in {1/0,2/4.2,3/8.4} {
+    \node[mux] (m\i) at (\x,0) {};
+    \node[ff,right=0.45cm of m\i] (f\i) {FF};
+    \draw[->] (m\i.east) -- (f\i.west);
+    \draw[<-] ([yshift=0.28cm]m\i.west) -- ++(-0.8,0) node[pos=0.6,above,font=\scriptsize] {D\textsubscript{\i}};
+    \node[font=\tiny] at ([yshift=0.28cm,xshift=0.12cm]m\i.west) {0};
+    \node[font=\tiny] at ([yshift=-0.28cm,xshift=0.12cm]m\i.west) {1};
+    \draw[<-] (m\i.south) -- ++(0,-0.55) node[below,font=\scriptsize] {shift};
+    \draw[->] (f\i.east) -- ++(0.7,0) node[pos=0.7,above,font=\scriptsize] {Q\textsubscript{\i}};
+  }
+  \draw[<-] ([yshift=-0.28cm]m1.west) -- ++(-0.8,0) node[left] {\sig{sin}};
+  \draw[->] ([xshift=0.2cm]f1.east) |- ++(0,-1.2) -| ([xshift=-0.4cm,yshift=-0.28cm]m2.west) -- ([yshift=-0.28cm]m2.west);
+  \draw[->] ([xshift=0.2cm]f2.east) |- ++(0,-1.2) -| ([xshift=-0.4cm,yshift=-0.28cm]m3.west) -- ([yshift=-0.28cm]m3.west);
+  \draw[->,dashed] ([xshift=0.2cm]f3.east) |- ++(0,-1.2) -- ++(0.9,0) node[right] {\dots\ 824 cells \dots\ \sig{sout}};
+\end{tikzpicture}
+\caption{\label{fig:scan}Scan chain. With \sig{shift} = 0 each flip-flop loads its normal
+input D; with \sig{shift} = 1 it loads the previous flip-flop's output, so the chain shifts
+one bit per clock from \sig{sin} to \sig{sout}.}
+\end{figure}
+
+\subsection{Flow}
+\sig{dft/run.sh} runs the whole flow (Table~\ref{tab:dftflow}). The logic of the chip lives
+in \sig{rv32\_soc.v} so that the scan chain can be inserted there; \sig{project.v} stays the
+pin wrapper.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}lL@{}}
+\toprule
+Step & What happens \\
+\midrule
+Synthesis & \sig{synth/run.sh} with \sig{TOP\_MODULE=rv32\_soc}: 3\,675 cells, 801 flip-flops, all \sig{dfxtp\_2} (plain D flip-flops with synchronous reset) \\
+\sig{fault cut} & Each flip-flop becomes a pseudo input (its Q) and a pseudo output (its D), leaving pure combinational logic \\
+\sig{fault atpg} & Generates scan test patterns for that logic; the chip does not depend on this step \\
+\sig{fault chain} & A \sig{mux2\_1} in front of every flip-flop, 23 boundary-scan cells on the I/O, re-synthesis, and a shift test of the result \\
+Output & \sig{src/rv32\_soc\_scan.v}: the chained netlist, module renamed \sig{rv32\_soc\_scan}, boundary flip-flops changed to \sig{dfrtp\_2} (LibreLane keeps \sig{dfrtp\_1} out of synthesis) \\
+Check & \sig{make GATES=dft}: the 18 tests on the scan netlist with test mode off, and \sig{test\_scan\_shift} \\
+\bottomrule
+\end{tabularx}
+\caption{\label{tab:dftflow}Scan and ATPG flow.}
+\end{table}
+
+\subsection{Results}
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}lL@{}}
+\toprule
+Item & Result \\
+\midrule
+Scan chain & 824 cells: 801 internal flip-flops + 23 boundary-scan cells \\
+Cost & 3\,675 $\rightarrow$ 4\,532 cells; 45\,240 $\rightarrow$ 55\,210\,\textmu m$^2$ (+22\,\%), mostly 834 extra \sig{mux2\_1} \\
+Test patterns & generated with Fault's ATPG \\
+Functional tests & 18/18 pass on the chained netlist with test mode off \\
+Shift test & \sig{test\_scan\_shift}: a random bit stream comes out of \sig{sout} exactly 824 clocks after it goes into \sig{sin} \\
+\bottomrule
+\end{tabularx}
+\caption{\label{tab:dftres}Scan chain results.}
+\end{table}
+
+\textbf{Pins.} \sig{project.v} adds a test-mode strap and reuses three GPIO
+inputs and one GPIO output (Table~\ref{tab:dftpins}). Normal operation is unchanged as long as
+\sig{ui\_in[7]} is low while reset is held. The random tests first failed on the chained
+netlist because they drove random values, bit~7 included, during reset; the testbench now
+holds bit~7 low until reset is released. The scan clock is the system clock.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+Pin & Normal & Test mode \\
+\midrule
+\sig{ui\_in[7]} & GPIO in 7 & strap: latched into \sig{test\_mode} while \sig{rst\_n} is low \\
+\sig{ui\_in[6]} & GPIO in 6 & \sig{shift} (scan enable) \\
+\sig{ui\_in[5]} & GPIO in 5 & \sig{sin} (scan in) \\
+\sig{uo\_out[7]} & GPIO out 7 & \sig{sout} (scan out) \\
+\bottomrule
+\end{tabular}
+\caption{\label{tab:dftpins}Scan test pins.}
+\end{table}
+
+\textbf{How the chip is built from it.} The RTL (\sig{rv32\_soc.v} and its blocks) stays the
+reference: the RTL tests run on it through a small stand-in, \sig{test/rv32\_soc\_scan\_rtl.v},
+that has the scan ports but no chain. The hardened chip is built from the netlist, so after
+every RTL change \sig{dft/run.sh} must be rerun and \sig{rv32\_soc\_scan.v} committed. LibreLane
+reads the cell library before the sources, so the hand-instantiated cells pass through
+synthesis unchanged; placement can still resize and buffer them. Local synthesis of the whole
+top gives 4\,563 cells, 825 flip-flops (801 + 23 boundary + \sig{test\_mode}) and
+55\,400\,\textmu m$^2$, about 22\,\% more than without scan, which should put the 3$\times$2
+tile near 65\,\% utilisation. The scan muxes add a little delay to every flip-flop input,
+which eats into the 2.3\,ns slack of run~2. Every netlist test (\sig{GATES=synth}, \sig{dft},
+and the CI gate-level test) now also runs \sig{test\_scan\_shift}.
+
+\textbf{Problems found on the way} (worked around in \sig{dft/run.sh}): Fault's embedded
+Python does not see the virtual environment's packages; \sig{atpg -m 0} runs no patterns;
+\sig{chain} without a blackbox file writes an empty \sig{read\_verilog} that stops Yosys; and
+Fault's mux input \sig{a} is the one selected when \sig{S} = 1, so for SKY130 it is \sig{A1}.
+With A0 and A1 swapped the chain shifted only in normal mode, and Fault's own check caught it.
+
+\textbf{Not done.} Applying the patterns through the pins (capture cycle included);
+transition
+(delay) faults.
 
 %=====================================================================
 \section{Synthesis, hardening, risks and status}
@@ -1581,7 +1707,7 @@ Block & Generic cells & Flip-flops & Biggest part \\
 \sig{rv\_core} & 3\,121 & 618 & register file: 480 FF and the 16:1 read multiplexers \\
 \sig{uart} & 323 & 66 & two 16-bit bit-period counters \\
 \sig{spi\_mem} & 224 & 45 & 32-bit shift register \\
-\sig{project.v} (I/O, timer) & 411 & 73 & 32-bit timer, synchronisers, I/O registers \\
+\sig{rv32\_soc.v} (I/O, timer) & 411 & 73 & 32-bit timer, synchronisers, I/O registers \\
 \midrule
 Total, generic & 4\,079 & 802 & \\
 Total, SKY130 cells (CI) & 3\,752 & 801 & 45\,900\,\textmu m$^2$ of cells before placement \\
@@ -1628,7 +1754,7 @@ Gate-level test & all 18 tests pass on the hardened netlist with SKY130 cell mod
 \item \textbf{Timing.} The slow corner needs about 24.7\,ns. At the 30\,MHz target
 (33.3\,ns) that leaves about 8.6\,ns of margin, and the proposed 25\,ns constraint would pass
 only just. This is an estimate from the 20\,ns run; the next run sets \sig{CLOCK\_PERIOD}
-to 33.3 to confirm it.
+to 33.3; Section~\ref{sec:run2} shows that this estimate was too optimistic.
 \item \textbf{Slew, fanout and capacitance} warnings mean some nets drive too many inputs
 or switch slowly, mostly in the slow corner. They do not stop the GDS, but they make the
 timing numbers less trustworthy and should be cleared before calling the GDS clean.
@@ -1641,10 +1767,45 @@ timing numbers less trustworthy and should be cleared before calling the GDS cle
 CI). Standard-cell rows run left to right; the plain area on the right is filler.}
 \end{figure}
 
+\subsection{Second hardening run, at 30\,MHz}\label{sec:run2}
+The second run (19 December 2026) sets \sig{CLOCK\_PERIOD} to 33.3\,ns and pins the CI tool
+versions (LibreLane 3.0.17 and a fixed \sig{tt-support-tools} commit). Before the push, the
+same commit passed lint, local SKY130 synthesis and the 18 tests on the synthesised netlist.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}lccL@{}}
+\toprule
+ & Run 1 (20\,ns) & Run 2 (33.3\,ns) & Note \\
+\midrule
+Setup slack, slow corner & $-$4.71\,ns & \textbf{+2.29\,ns} & ss, 100\,\textdegree C, 1.60\,V \\
+Setup slack, typical / fast & +7.7 / +12.3\,ns & +18.5 / +23.9\,ns & \\
+Setup violations & 330 & 0 & all corners \\
+Hold slack (worst) & +0.11\,ns & +0.11\,ns & fast corner; 0 violations \\
+Slowest path (slow corner) & 25.6\,ns & 31.9\,ns & flip-flop to flip-flop \\
+Standard cells & 6\,779 & 6\,775 & 62\,100\,\textmu m$^2$, 56\,\% utilisation \\
+Timing-repair buffers & 1\,297 & 1\,298 & \\
+DRC, LVS, antenna & 0 / 0 / 0 & 0 / 0 / 0 & \\
+Max slew / fanout / cap warnings & 1\,521 / 50 / 19 & 1\,601 / 50 / 18 & slow corner \\
+Precheck, gate-level test & pass, 18/18 & pass, 18/18 & \\
+\bottomrule
+\end{tabularx}
+\caption{\label{tab:run2}First and second hardening runs.}
+\end{table}
+
+\textbf{Why the margin is smaller than predicted.} Run~1 suggested the slowest path needs
+about 24.7\,ns, which would leave 8.6\,ns at 33.3\,ns. In run~2 the slowest path is 31.9\,ns.
+The tools only work as hard as the constraint asks: synthesis passes the clock period to ABC
+(\sig{abc -D}), which with more time builds smaller but deeper logic, and placement and
+repair stop once the constraint is met. So the slack of one run does not predict the next
+one at a different clock. The design meets 30\,MHz in every corner with +2.3\,ns to spare.
+The slew, fanout and capacitance warnings are still open.
+
 \subsection{Risks}
 \begin{itemize}
 \item \textbf{Area}: resolved. The design fits 3$\times$2 tiles at 56\,\% utilisation; 2$\times$2 would need about 82\,\%.
-\item \textbf{Timing}: the slow corner needs about 24.7\,ns, so 30\,MHz should pass with margin; not yet confirmed by a run at 33.3\,ns. Slew, fanout and capacitance warnings are still open.
+\item \textbf{Timing}: resolved. 30\,MHz is met in every corner (worst setup slack +2.3\,ns, slow corner; Section~\ref{sec:run2}). Slew, fanout and capacitance warnings are still open.
 \item \textbf{SPI over the I/O pads}: the MISO round trip must fit in 33\,ns at 30\,MHz.
 \item \textbf{Pmod pinout}: checked against the Tiny Tapeout pinout spec and the Pmod README. Matters only on real hardware.
 \item \textbf{In-circuit programming hand-over}: the board must release the bus before releasing reset. Matters only on real hardware.
@@ -1656,7 +1817,9 @@ CI). Standard-cell rows run left to right; the plain area on the right is filler
 \begin{enumerate}
 \item \emph{Done:} verification environment and RTL tests (18 pass, Section~\ref{sec:verif}).
 \item \emph{Done:} datasheet (\sig{docs/info.md}) and first hardening run in GitHub CI: DRC, LVS, antenna, precheck and gate-level test pass (Section~\ref{sec:run1}).
-\item Set \sig{CLOCK\_PERIOD} to 33.3\,ns and rerun; confirm setup timing in every corner.
+\item \emph{Done:} \sig{CLOCK\_PERIOD} 33.3\,ns; setup and hold met in every corner (Section~\ref{sec:run2}).
+\item \emph{Done:} scan chain and ATPG with Fault (Section~\ref{sec:dft}); the chip is now built from the scan netlist.
+\item Third hardening run with the scan chain: confirm area, timing and the gate-level scan test.
 \item Clear the slew, fanout and capacitance warnings.
 \item Clean GDS with DRC, LVS and timing passing: \textbf{end of project}. No shuttle submission.
 \end{enumerate}
@@ -1670,11 +1833,16 @@ CI). Standard-cell rows run left to right; the plain area on the right is filler
 \toprule
 File & Contents \\
 \midrule
-\sig{src/project.v} & Top level: core, SPI controller, I/O block (GPIO, UART registers, timer), pin mapping, reset bus release \\
+\sig{src/project.v} & Tiny Tapeout top level: pin mapping, reset bus release, scan test-mode strap \\
+\sig{src/rv32\_soc.v} & The chip without pins: core, SPI controller, I/O block (GPIO, UART registers, timer) \\
+\sig{src/rv32\_soc\_scan.v} & Generated by \sig{dft/run.sh}: \sig{rv32\_soc} with the scan chain, SKY130 gate netlist; what the chip is built from \\
+\sig{test/rv32\_soc\_scan\_rtl.v} & RTL stand-in for \sig{rv32\_soc\_scan} in RTL simulation (no chain) \\
 \sig{src/rv\_core.v} & Multi-cycle RV32E core (\sig{NUM\_REGS = 16}) \\
 \sig{src/spi\_mem.v} & SPI master for flash and PSRAM \\
 \sig{src/uart.v} & 8N1 UART transmitter and receiver \\
 \sig{src/config.json} & LibreLane settings \\
+\sig{synth/run.sh} & Local SKY130 synthesis (same steps as CI) \\
+\sig{dft/run.sh}, \sig{dft/sky130\_fd\_sc\_hd.yml} & Scan-chain and ATPG flow with Fault; cell config \\
 \sig{test/tb.v}, \sig{test/test.py} & Testbench top with SPI memory models; cocotb tests \\
 \sig{test/rvasm.py}, \sig{test/iss.py} & RV32 assembler; reference instruction-set simulator \\
 \sig{info.yaml}, \sig{docs/info.md} & Tiny Tapeout metadata and datasheet \\
@@ -1824,6 +1992,11 @@ ABI & Application Binary Interface: calling rules, including register names such
 CI & Continuous Integration: GitHub Actions that build and test on every push. \\
 Hardening & Running the full flow to turn RTL into a finished GDS block. \\
 Precheck & Tiny Tapeout's checks that a submission is valid before it goes on the shuttle. \\
+DFT & Design For Test: extra logic that makes a fabricated chip testable for defects (Section~\ref{sec:dft}). \\
+Scan chain & All flip-flops linked into one shift register in test mode, so a tester can set and read every one. \\
+Boundary scan & Scan cells on a block's inputs and outputs, so its pins can be set and observed through the chain. \\
+ATPG & Automatic Test-Pattern Generation: finds input patterns that detect manufacturing defects. \\
+Fault & The open-source DFT tool used here (scan insertion and ATPG); also the defect being tested for. \\
 \midrule
 \multicolumn{2}{@{}l}{\textbf{Units and file formats}}\\[2pt]
 MHz & Megahertz, millions of clock cycles per second. 30\,MHz gives a 33.3\,ns period. \\

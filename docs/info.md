@@ -47,6 +47,12 @@ for a byte/half/word.
 **Reset.** While `rst_n` is low, all `uio` pins are inputs, so the demo board's
 microcontroller can write the program into the flash in-circuit.
 
+**Scan test.** Every flip-flop is on one 824-bit scan chain (801 internal flip-flops and
+23 boundary-scan cells, inserted with the open-source tool Fault). Holding `ui_in[7]` high
+while `rst_n` is low puts the chip in test mode until the next reset. In test mode
+`ui_in[6]` enables shifting, `ui_in[5]` is scan in and `uo_out[7]` is scan out, all
+clocked by `clk`. **For normal operation keep `ui_in[7]` low while reset is held.**
+
 ## How to test
 
 1. Plug the QSPI Pmod into the BIDIR Pmod header of the demo board.
@@ -60,7 +66,8 @@ microcontroller can write the program into the flash in-circuit.
    reads the DIP switches.
 
 In simulation: `cd test && make` runs 18 cocotb tests that compare the chip with a Python
-reference model (registers, memory, cycle-exact SPI timing, GPIO and UART).
+reference model (registers, memory, cycle-exact SPI timing, GPIO and UART). On a gate-level
+netlist a 19th test shifts a random bit stream through the scan chain.
 
 ## External hardware
 

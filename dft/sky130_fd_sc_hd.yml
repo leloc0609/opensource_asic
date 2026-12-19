@@ -1,0 +1,14 @@
+# Fault SCL config for the SKY130 high-density library.
+# The design has only plain D flip-flops (sync reset), so one match is enough.
+dffMatches:
+  - name: sky130_fd_sc_hd__dfxtp_1,sky130_fd_sc_hd__dfxtp_2,sky130_fd_sc_hd__dfxtp_4
+    clk: CLK
+    d: D
+    q: Q
+muxInfo:
+  name: sky130_fd_sc_hd__mux2_1
+  a: A1   # Fault: a is selected when S=1 (scan path)
+  b: A0   # b when S=0 (functional path)
+  s: S
+  "y": X
+  invertedOutput: false
