@@ -8,7 +8,7 @@
 \usepackage[margin=2cm]{geometry}
 \usepackage{xcolor}
 \usepackage{tikz}
-\usetikzlibrary{arrows.meta,positioning,fit,calc,shapes.geometric}
+\usetikzlibrary{arrows.meta,positioning,fit,calc,shapes.geometric,shapes.symbols,backgrounds}
 \usepackage{booktabs}
 \usepackage{tabularx}
 \usepackage{longtable}
@@ -53,7 +53,7 @@
 \title{\textbf{RV32E Microcontroller for Tiny Tapeout}\\[4pt]
        \large Design document --- \texttt{tt\_um\_leloc0609\_rv32}}
 \author{Le Loc}
-\date{Revision 0.16 --- 19 December 2026}
+\date{Revision 0.18 --- 19 December 2026}
 
 \begin{document}
 \maketitle
@@ -61,7 +61,7 @@
 
 \textbf{Status.} RTL complete (\sig{src/project.v}, \sig{rv32\_soc.v}, \sig{rv\_core.v}, \sig{spi\_mem.v}, \sig{uart.v});
 Verilator \sig{-Wall} lint clean. RTL simulation: 18 tests pass against a reference model
-(Section~\ref{sec:verif}). Second hardening run, at 30\,MHz (Section~\ref{sec:run2}): 3$\times$2 tiles; DRC, LVS, the Tiny Tapeout precheck and the gate-level test pass, and setup and hold timing are met in every corner. Scan chain inserted with Fault (Section~\ref{sec:dft}): 824-bit chain; the chip is now built from the scan netlist (third run pending).
+(Section~\ref{sec:verif}). Second hardening run, at 30\,MHz (Section~\ref{sec:run2}): 3$\times$2 tiles; DRC, LVS, the Tiny Tapeout precheck and the gate-level test pass, and setup and hold timing are met in every corner. Scan chain inserted with Fault (Section~\ref{sec:dft}): 824-bit chain; the chip is now built from the scan netlist. Third run (Section~\ref{sec:run3}): layout clean and scan chain working, but setup fails in the slow corner ($-$5.49\,ns).
 
 \textbf{Scope.} This is an experimental project. It ends at a clean GDS that passes the
 layout and Tiny Tapeout checks; the design will \emph{not} be submitted to a shuttle or fabricated.
@@ -90,7 +90,7 @@ Item & Choice \\
 ISA & RV32E (16 registers), base integer instructions; no M/C/F, no CSRs or interrupts \\
 Microarchitecture & Multi-cycle, one shared 32-bit adder, single-port register file (rs1 read during fetch), 1-bit/cycle shifter \\
 Process / rules & SkyWater SKY130A, \sig{sky130\_fd\_sc\_hd} cells; Tiny Tapeout ttsky27a template (not submitted) \\
-Clock & 30\,MHz (33.3\,ns): met in every corner, worst setup slack +2.3\,ns (slow corner) \\
+Clock & 30\,MHz (33.3\,ns): met without scan (+2.3\,ns); with scan the slow corner fails by 5.5\,ns \\
 Memory & External: 16\,MB SPI flash (code) + 2 $\times$ 8\,MB PSRAM (data), 1-bit SPI, SCK = 15\,MHz \\
 Peripherals & GPIO (7 out, 8 in), UART 8N1 at 115\,200 baud, 32-bit timer \\
 Size & 4\,079 generic / 3\,752 SKY130 cells, 801 flip-flops; 3$\times$2 tiles at 56\,\% utilisation \\
@@ -1516,20 +1516,21 @@ Waveforms are written to \sig{test/tb.fst} (GTKWave or Surfer).
   s/.style={draw,thick,rounded corners=2pt,fill=soft,align=center,font=\scriptsize,minimum height=9mm,text width=19mm},
   w/.style={->,thick}, >={Stealth[length=2mm]}]
   \node[s] (a) at (0,0) {Spec \&\\decisions};
-  \node[s] (b) at (2.6,0) {RTL\\Verilog};
-  \node[s] (c) at (5.2,0) {Lint\\Verilator};
-  \node[s] (d) at (7.8,0) {RTL sim\\Icarus + cocotb\\vs.\ Python ISS};
-  \node[s,fill=accent!10,text width=30mm] (e) at (11.2,0) {LibreLane 3.0.17\\Yosys $\rightarrow$ OpenROAD\\$\rightarrow$ OpenSTA $\rightarrow$ Magic/\\Netgen/KLayout};
-  \node[s] (f) at (11.2,-2) {GDS};
-  \node[s] (g) at (7.8,-2) {Gate-level\\simulation};
-  \node[s] (h) at (5.2,-2) {TT precheck\\(local + CI)};
-  \node[s,fill=accent!25,font=\scriptsize\bfseries] (i) at (2.6,-2) {Clean GDS\\end of project};
-  \node[s,draw=mute,dashed,fill=white,text=mute] (j) at (0,-2) {Fab, bring-up\\(not done)};
-  \draw[w] (a) -- (b); \draw[w] (b) -- (c); \draw[w] (c) -- (d); \draw[w] (d) -- (e);
+  \node[s] (b) at (2.45,0) {RTL\\Verilog};
+  \node[s] (c) at (4.9,0) {Lint\\Verilator};
+  \node[s] (d) at (7.35,0) {RTL sim\\Icarus + cocotb\\vs.\ Python ISS};
+  \node[s,fill=orange!20,text width=21mm] (k) at (9.9,0) {Scan insertion\\Yosys + Fault\\(laptop)\\$\rightarrow$ scan netlist};
+  \node[s,fill=accent!10,text width=27mm] (e) at (12.95,0) {LibreLane 3.0.17\\Yosys $\rightarrow$ OpenROAD\\$\rightarrow$ OpenSTA $\rightarrow$ Magic/\\Netgen/KLayout (CI)};
+  \node[s] (f) at (12.95,-2.1) {GDS};
+  \node[s] (g) at (9.9,-2.1) {Gate-level\\simulation};
+  \node[s] (h) at (7.35,-2.1) {TT precheck\\(local + CI)};
+  \node[s,fill=accent!25,font=\scriptsize\bfseries] (i) at (4.9,-2.1) {Clean GDS\\end of project};
+  \node[s,draw=mute,dashed,fill=white,text=mute] (j) at (2.45,-2.1) {Fab, bring-up\\(not done)};
+  \draw[w] (a) -- (b); \draw[w] (b) -- (c); \draw[w] (c) -- (d); \draw[w] (d) -- (k); \draw[w] (k) -- (e);
   \draw[w] (e) -- (f); \draw[w] (f) -- (g); \draw[w] (g) -- (h); \draw[w] (h) -- (i); \draw[w,mute,dashed] (i) -- (j);
   \draw[w,mute] (d.north) to[bend right=25] node[above,font=\scriptsize]{bugs} (b.north);
 \end{tikzpicture}
-\caption{RTL-to-GDS flow. Everything from synthesis to GDS runs inside the LibreLane Docker image. The project ends at a clean GDS that passes DRC, LVS, timing and the Tiny Tapeout precheck; fabrication and bring-up are out of scope.}
+\caption{RTL-to-GDS flow. The scan chain is inserted on the laptop with Fault (Section~\ref{sec:dft}); its netlist is what CI hardens. Everything from there to GDS runs inside the LibreLane Docker image. The project ends at a clean GDS that passes DRC, LVS, timing and the Tiny Tapeout precheck; fabrication and bring-up are out of scope.}
 \end{figure}
 
 \begin{table}[H]
@@ -1553,6 +1554,124 @@ Documentation & Tectonic (\LaTeX) & This document \\
 \end{tabularx}
 \caption{Open-source tools.}
 \end{table}
+
+\subsection{Inside a hardening run}\label{sec:flowdetail}
+Figure~\ref{fig:flowdetail} shows the whole path from the RTL to a checked GDS, as it runs
+now that the scan chain is part of the chip. The first two columns run on the laptop: the RTL
+is tested and synthesised, then Fault (\sig{dft/run.sh}) turns the synthesised netlist into the
+scan netlist \sig{src/rv32\_soc\_scan.v}, which is tested and pushed. Fault does not run in CI.
+The other two columns are the LibreLane steps that the \sig{gds} workflow runs in GitHub CI on
+that file. The step numbers are LibreLane's own (the run folders \sig{runs/wokwi/NN-*}); the
+cell counts in the boxes are from the third run (Section~\ref{sec:run3}).
+
+\begin{figure}[!ht]
+\centering
+\begin{tikzpicture}[
+  st/.style={draw,thick,rounded corners=2pt,fill=white,align=left,font=\scriptsize,text width=35mm,inner sep=2.5pt},
+  file/.style={draw,thick,fill=orange!35,align=left,font=\scriptsize,text width=35mm,inner sep=2.5pt,tape,tape bend top=none},
+  hd/.style={font=\scriptsize\bfseries,align=center,text width=39mm},
+  w/.style={->,thick}, >={Stealth[length=1.8mm]}, node distance=3.5mm]
+  % ---- A: laptop, RTL side
+  \node[hd] (ha) at (0,0) {Laptop: RTL\\(before every push)};
+  \node[st,below=5mm of ha] (a1) {\textbf{RTL}: \sig{rv32\_soc.v}, \sig{rv\_core.v}, \sig{spi\_mem.v}, \sig{uart.v}};
+  \node[st,below=of a1] (a2) {\textbf{Lint + RTL tests}: Verilator; 18 cocotb tests vs.\ the ISS (scan stand-in)};
+  \node[st,below=of a2] (a3) {\textbf{Synthesis} of \sig{rv32\_soc}: \sig{synth/run.sh}, Yosys + ABC, SKY130 cells $\rightarrow$ \sig{netlist.v}\\[1pt]\textit{the logic is decided here}};
+  \draw[w] (a1) -- (a2); \draw[w] (a2) -- (a3);
+  % ---- B: Fault
+  \node[hd] (hb) at (4.2,0) {Laptop: Fault 0.10.0\\(\sig{dft/run.sh})};
+  \node[st,below=5mm of hb] (b1) {\textbf{fault cut}: every flip-flop becomes a pseudo input and output};
+  \node[st,below=of b1,dashed] (b2) {\textbf{fault atpg}: scan test patterns; not used by the layout};
+  \node[st,below=of b2] (b3) {\textbf{fault chain}: scan mux per flip-flop, 23 boundary cells, clock mux; Yosys re-synthesis; shift check};
+  \node[file,below=of b3] (b4) {\textbf{\sig{src/rv32\_soc\_scan.v}}: module renamed, \sig{dfrtp\_2}; committed to git};
+  \node[st,below=of b4] (b5) {\textbf{Netlist tests} (\sig{GATES=dft}, \sig{synth}): 18 tests + scan shift; then \sig{git push}};
+  \draw[w] (b1) -- (b2); \draw[w] (b3) -- (b4); \draw[w] (b4) -- (b5);
+  \coordinate (fork) at ($(a3.east)!0.5!(a3.east -| b1.west)$);
+  \draw[thick] (a3.east) -- (fork);
+  \draw[w] (fork) |- (b1.west);
+  \draw[w] (fork) |- (b3.west);
+  % ---- C: CI placement
+  \node[hd] (hc) at (8.4,0) {CI: synthesis, placement\\(cells move)};
+  \foreach \k/\t in {
+    1/{\textbf{06 Synthesis}: \sig{project.v} + \sig{rv32\_soc\_scan.v}; netlist cells kept as given},
+    2/{\textbf{13--22 Floorplan}: 3$\times$2 tiles, rows, taps, power grid},
+    3/{\textbf{25--27 I/O pins} from the TT template},
+    4/{\textbf{28 Global placement}: rough position for every cell},
+    5/{\textbf{32 Repair design}: +1\,408 fanout/slew buffers; cells legalised},
+    6/{\textbf{35 Clock tree}: +249 clock buffers; 201 cells shift},
+    7/{\textbf{37 Timing repair}: +2\,116 buffers; 294 cells shift}} {
+    \ifnum\k=1 \node[st,below=5mm of hc] (c1) {\t};
+    \else \pgfmathtruncatemacro{\p}{\k-1}\node[st,below=of c\p] (c\k) {\t}; \draw[w] (c\p) -- (c\k); \fi }
+  % ---- D: CI routing and sign-off
+  \node[hd] (hd) at (12.6,0) {CI: routing and sign-off\\(cells stay in place)};
+  \foreach \k/\t in {
+    1/{\textbf{39 Global routing}: plans wire paths; nothing moves},
+    2/{\textbf{40--42 Antenna} check and repair},
+    3/{\textbf{44 Detailed routing}: met1--met4 wires; +40 diodes, 32 cells nudged},
+    4/{\textbf{52 Fill}: +10\,472 decap and filler cells},
+    5/{\textbf{54--55 Extraction + STA}: wire RC; 9 corners},
+    6/{\textbf{57--67 GDS, DRC, LVS}: Magic, KLayout, Netgen},
+    7/{\textbf{68--72 Checkers}; then TT precheck and gate-level test (19 tests)}} {
+    \ifnum\k=1 \node[st,below=5mm of hd] (d1) {\t};
+    \else \pgfmathtruncatemacro{\p}{\k-1}\node[st,below=of d\p] (d\k) {\t}; \draw[w] (d\p) -- (d\k); \fi }
+  \draw[w] (b5.east) -- ++(0.22,0) |- (c1.west);
+  \draw[w] (c7.east) -- ++(0.2,0) |- (d1.west);
+  \begin{scope}[on background layer]
+    \node[fill=soft,rounded corners=3pt,inner sep=3pt,fit=(ha)(a1)(a3)] {};
+    \node[fill=orange!10,rounded corners=3pt,inner sep=3pt,fit=(hb)(b1)(b5)] {};
+    \node[fill=accent!8,rounded corners=3pt,inner sep=3pt,fit=(hc)(c1)(c7)] {};
+    \node[fill=blue!6,rounded corners=3pt,inner sep=3pt,fit=(hd)(d1)(d7)] {};
+  \end{scope}
+\end{tikzpicture}
+\caption{\label{fig:flowdetail}From RTL to a checked GDS. Grey: RTL work on the laptop. Orange:
+Fault inserts the scan chain into the synthesised \sig{rv32\_soc}; \sig{fault chain} works on
+the synthesis netlist, while \sig{cut} and \sig{atpg} only produce test patterns
+(dashed). The orange file is what CI builds. Red and blue: the LibreLane steps in CI, with the
+cells added or moved in the third run. Steps not shown only write or check files.}
+\end{figure}
+
+\textbf{What each part may change.} Every step after synthesis works on the cells that
+synthesis produced; none of them rebuilds the logic (Table~\ref{tab:flowchange}).
+\begin{itemize}
+\item \textbf{Synthesis} is the only step that chooses the logic. From RTL, Yosys and ABC build
+gates with the mapping strategy they are given (Section~\ref{sec:delaymap}). A gate netlist, like \sig{rv32\_soc\_scan.v}, is read as it
+is: in run~3, all but 4 of the 4\,563 cells from synthesis reach the GDS under their own
+names, and only 5 change drive strength.
+\item \textbf{Placement} decides where every cell sits. Global placement spreads the cells
+over the tile; repair adds buffers on long or heavily loaded nets and puts every cell in a
+legal row position. Clock-tree synthesis and timing repair then add buffers and shift a few
+hundred cells to make room.
+\item \textbf{Routing} only draws wires between cells that are already placed. Global routing
+moves nothing; detailed routing nudges a handful of cells (32 in run~3) and adds antenna
+diodes. So the distance between two cells is fixed once placement ends: the two flip-flops
+of run~3's slowest path sit 140\,\textmu m apart, more than half the tile height, and no
+routing step can change that.
+\item \textbf{Sign-off} measures the finished layout: extraction gives the real wire
+resistance and capacitance, STA checks timing in 9 corners, Magic and KLayout write the
+GDS, Magic checks the rules (DRC) and Netgen compares layout and netlist (LVS).
+\end{itemize}
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Stage & Builds logic & Adds or resizes cells & Moves cells & Draws wires \\
+\midrule
+Synthesis from RTL (runs 1 and 2) & yes & -- & -- & -- \\
+Synthesis from a netlist (run 3) & no & no & -- & -- \\
+Placement and repair & no & buffers, sizes & all & no \\
+Clock tree, timing repair & no & buffers & a few hundred & no \\
+Routing & no & antenna diodes & a few & yes \\
+Fill and sign-off & no & filler only & no & no \\
+\bottomrule
+\end{tabular}
+\caption{\label{tab:flowchange}What each part of the flow may change.}
+\end{table}
+
+This explains why the scan build is harder to close in timing than run~2: the scan netlist is
+fixed before LibreLane sees it, so whatever logic depth the laptop synthesis chose, the flow
+can only buffer around it. That synthesis is therefore where the speed of the chip is decided
+(Section~\ref{sec:delaymap}).
 
 %=====================================================================
 \section{Design for test (scan chain)}\label{sec:dft}
@@ -1605,7 +1724,7 @@ pin wrapper.
 \toprule
 Step & What happens \\
 \midrule
-Synthesis & \sig{synth/run.sh} with \sig{TOP\_MODULE=rv32\_soc}: 3\,675 cells, 801 flip-flops, all \sig{dfxtp\_2} (plain D flip-flops with synchronous reset) \\
+Synthesis & \sig{synth/run.sh} with \sig{TOP\_MODULE=rv32\_soc} and the delay-oriented ABC script \sig{synth/abc\_delay1.abc} (Section~\ref{sec:delaymap}): 4\,927 cells, 801 flip-flops, all \sig{dfxtp\_2} (plain D flip-flops with synchronous reset) \\
 \sig{fault cut} & Each flip-flop becomes a pseudo input (its Q) and a pseudo output (its D), leaving pure combinational logic \\
 \sig{fault atpg} & Generates scan test patterns for that logic; the chip does not depend on this step \\
 \sig{fault chain} & A \sig{mux2\_1} in front of every flip-flop, 23 boundary-scan cells on the I/O, re-synthesis, and a shift test of the result \\
@@ -1625,7 +1744,7 @@ Check & \sig{make GATES=dft}: the 18 tests on the scan netlist with test mode of
 Item & Result \\
 \midrule
 Scan chain & 824 cells: 801 internal flip-flops + 23 boundary-scan cells \\
-Cost & 3\,675 $\rightarrow$ 4\,532 cells; 45\,240 $\rightarrow$ 55\,210\,\textmu m$^2$ (+22\,\%), mostly 834 extra \sig{mux2\_1} \\
+Cost & 4\,927 $\rightarrow$ 5\,784 cells; 52\,614 $\rightarrow$ 62\,581\,\textmu m$^2$ (+19\,\%), mostly the extra \sig{mux2\_1} \\
 Test patterns & generated with Fault's ATPG \\
 Functional tests & 18/18 pass on the chained netlist with test mode off \\
 Shift test & \sig{test\_scan\_shift}: a random bit stream comes out of \sig{sout} exactly 824 clocks after it goes into \sig{sin} \\
@@ -1662,9 +1781,9 @@ that has the scan ports but no chain. The hardened chip is built from the netlis
 every RTL change \sig{dft/run.sh} must be rerun and \sig{rv32\_soc\_scan.v} committed. LibreLane
 reads the cell library before the sources, so the hand-instantiated cells pass through
 synthesis unchanged; placement can still resize and buffer them. Local synthesis of the whole
-top gives 4\,563 cells, 825 flip-flops (801 + 23 boundary + \sig{test\_mode}) and
-55\,400\,\textmu m$^2$, about 22\,\% more than without scan, which should put the 3$\times$2
-tile near 65\,\% utilisation. The scan muxes add a little delay to every flip-flop input,
+top gives 5\,811 cells, 825 flip-flops (801 + 23 boundary + \sig{test\_mode}) and
+62\,800\,\textmu m$^2$ (run~3's area-mapped netlist: 4\,563 cells, 55\,400\,\textmu m$^2$, 69\,\%
+utilisation after placement), so utilisation should rise to roughly 75\,\%. The scan muxes add a little delay to every flip-flop input,
 which eats into the 2.3\,ns slack of run~2. Every netlist test (\sig{GATES=synth}, \sig{dft},
 and the CI gate-level test) now also runs \sig{test\_scan\_shift}.
 
@@ -1695,6 +1814,10 @@ and load of the CI run, with the standard cells fetched by \sig{ciel} ($\approx$
 At 20\,ns it gives 3\,675 cells and 45\,300\,\textmu m$^2$, within about 2\,\% of CI (Yosys
 0.72 instead of 0.62). Its netlist passes all 18 tests with the SKY130 cell models
 (\sig{make GATES=synth}, about 1 minute). Use it before every push that starts a hardening run.
+Each run ends with a comparison table against the previous run and run~3's netlist:
+cells, flip-flops, area, buffers, and the logic delay in the slow corner (ABC's timer,
+flip-flops cut, no wires). \sig{dft/run.sh} prints one after synthesis and one for the
+chained netlist. The history is kept in \sig{synth/history/}.
 \end{itemize}
 
 \begin{table}[htbp]
@@ -1796,16 +1919,156 @@ Precheck, gate-level test & pass, 18/18 & pass, 18/18 & \\
 
 \textbf{Why the margin is smaller than predicted.} Run~1 suggested the slowest path needs
 about 24.7\,ns, which would leave 8.6\,ns at 33.3\,ns. In run~2 the slowest path is 31.9\,ns.
-The tools only work as hard as the constraint asks: synthesis passes the clock period to ABC
-(\sig{abc -D}), which with more time builds smaller but deeper logic, and placement and
-repair stop once the constraint is met. So the slack of one run does not predict the next
+The tools only work as hard as the constraint asks: placement and repair stop once the
+constraint is met. Synthesis does not look at the clock at all: LibreLane's default ABC
+script ignores the target and maps for area (Section~\ref{sec:delaymap}). So the slack of one run does not predict the next
 one at a different clock. The design meets 30\,MHz in every corner with +2.3\,ns to spare.
 The slew, fanout and capacitance warnings are still open.
+
+\subsection{Third hardening run, with the scan chain}\label{sec:run3}
+\begin{sloppypar}
+The third run (19 December 2026) builds the chip from \sig{project.v} and the scan
+netlist \sig{rv32\_soc\_scan.v} (Section~\ref{sec:dft}). The layout is clean and the scan
+chain works on it, but setup timing fails in the slow corner.
+\end{sloppypar}
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}lccL@{}}
+\toprule
+ & Run 2 (no scan) & Run 3 (scan) & Note \\
+\midrule
+Setup slack, slow corner & +2.29\,ns & \textbf{$-$5.49\,ns} & 99 violating paths \\
+Setup slack, typical / fast & +18.5 / +23.9\,ns & +14.4 / +21.5\,ns & \\
+Hold slack (worst) & +0.11\,ns & +0.06\,ns & 0 violations \\
+Slowest path (slow corner) & 31.9\,ns & 40.7\,ns & flip-flop to flip-flop \\
+Standard cells & 6\,775 & 8\,085 & 62\,100 $\rightarrow$ 76\,500\,\textmu m$^2$ \\
+Utilisation & 56\,\% & 69\,\% & \\
+Timing-repair buffers & 1\,298 & 1\,758 & \\
+DRC, LVS, antenna & 0 / 0 / 0 & 0 / 0 / 0 & \\
+Precheck & pass & pass & \\
+Gate-level test & 18/18 & 19/19 & includes \sig{test\_scan\_shift} \\
+\bottomrule
+\end{tabularx}
+\caption{\label{tab:run3}Second and third hardening runs.}
+\end{table}
+
+\textbf{Why the slowest path got 8.8\,ns longer.} The data part of the path (flip-flop
+output to the next flip-flop's input) grew from 29.7 to 37.5\,ns (Table~\ref{tab:run3path});
+the clock part changed by only 0.03\,ns.
+\begin{itemize}
+\item \textbf{Longer logic.} The path runs through 26 logic gates instead of 19 (+6.1\,ns). The
+logic comes from the laptop synthesis that feeds Fault (Fault keeps it: 1\,782 logic cells before
+and after \sig{fault chain}) and reaches LibreLane as a fixed netlist, so the flow cannot rebuild
+it, only buffer it (Section~\ref{sec:flowdetail}). In run~2, LibreLane's own synthesis built the
+logic from RTL.
+\item \textbf{Buffers and the scan mux.} Eight delay-type cells (\sig{clkdlybuf4s25\_1},
+\sig{dlymetal6s2s\_1}) used as fanout buffers add 10.5\,ns (+1.7\,ns), and the scan mux in front
+of the end flip-flop 0.65\,ns. At 69\,\% utilisation the two flip-flops sit 140\,\textmu m apart.
+\item \textbf{Not the clock mux.} Fault's clock mux (\sig{test ? tck : clk}) delays the clock by
+about 1\,ns, but on both the launching and the capturing flip-flop, so it cancels: capture minus
+launch, with the reconvergence credit, is $-$0.13\,ns against $-$0.10\,ns in run~2.
+\end{itemize}
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Data path, slow corner & Run 2 & Run 3 & Change \\
+\midrule
+Logic gates & 19: 19.5\,ns & 26: 25.6\,ns & +6.1\,ns \\
+Delay-type cells as buffers & 7: 8.8\,ns & 8: 10.5\,ns & +1.7\,ns \\
+Other buffers & 2: 1.3\,ns & 1: 0.65\,ns & $-$0.7\,ns \\
+Scan mux & -- & 0.65\,ns & +0.65\,ns \\
+\midrule
+Total & 29.7\,ns & 37.5\,ns & +7.8\,ns \\
+\bottomrule
+\end{tabular}
+\caption{\label{tab:run3path}Where the slowest path's delay goes.}
+\end{table}
+
+The fix therefore has to make the logic faster before it is frozen
+(Section~\ref{sec:delaymap}). The other options are to lower the clock to about 25\,MHz or to
+take the scan chain back out of the hardened chip.
+
+\subsection{Faster logic before Fault}\label{sec:delaymap}
+\begin{sloppypar}
+The first idea was to synthesise \sig{rv32\_soc} for a 20\,ns clock before Fault runs. It
+changes nothing: at 20 and at 33.3\,ns the netlist is identical (3\,679 cells,
+45\,233\,\textmu m$^2$). Yosys hands the clock period to ABC only where the ABC script asks
+for it, and LibreLane's default script (strategy \sig{AREA 0}, copied to
+\sig{synth/abc\_area0.abc}) never does: it maps for the smallest area. So the clock target
+has never shaped the logic, in CI either. What does change it is the mapping strategy.
+\end{sloppypar}
+
+LibreLane also ships delay-oriented ABC scripts (\sig{DELAY 0}--\sig{4}). Each was run on
+\sig{rv32\_soc}, cut with Fault, and the combinational logic timed with ABC in the slow corner
+(\sig{ss\_100C\_1v60}, no wires), which is the part of the path that run~3 could not repair
+(Table~\ref{tab:delaymap}).
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+ABC strategy & Slowest logic path & Cells & Area (\textmu m$^2$) \\
+\midrule
+\sig{AREA 0} (LibreLane default, run~3) & 26.7\,ns & 3\,679 & 45\,233 \\
+\sig{DELAY 2} without buffering and sizing & 22.0\,ns & 3\,922 & 47\,858 \\
+\sig{DELAY 0} & 10.9\,ns & 4\,976 & 53\,061 \\
+\textbf{\sig{DELAY 1}} (chosen) & \textbf{10.5\,ns} & 4\,927 & 52\,614 \\
+\sig{DELAY 2} & 11.2\,ns & 4\,857 & 51\,941 \\
+\sig{DELAY 4} (OpenROAD flow scripts) & 12.8\,ns & 4\,953 & 53\,441 \\
+\bottomrule
+\end{tabular}
+\caption{\label{tab:delaymap}Logic delay of \sig{rv32\_soc} by ABC strategy (slow corner,
+flip-flop to flip-flop, before wires and before the scan mux).}
+\end{table}
+
+Most of the gain comes from the last ABC step, buffering high-fanout nets and resizing
+gates (\sig{buffer -N 10; upsize; dnsize}, LibreLane's \sig{SYNTH\_ABC\_BUFFERING}); without
+it a delay mapping saves only a sixth (Fault-cut measurements, as in the table). \sig{dft/run.sh} now synthesises with
+\sig{DELAY 1} (\sig{synth/abc\_delay1.abc}): the logic delay drops from 26.7 to 10.5\,ns
+for 16\,\% more area, the chain is 5\,784 cells and 62\,581\,\textmu m$^2$, and
+the 824-cell chain verifies. Run~3's slowest path was 37.5\,ns with 25.6\,ns
+of it in logic, so the margin should be large, but wires, buffers and the higher utilisation
+are only known after the next hardening run. The chip-level synthesis in CI is unchanged: it
+passes the scan netlist through as it is.
+
+\subsection{Methods used against timing violations}\label{sec:timingmethods}
+A setup violation means a signal needs longer than one clock period to get from one
+flip-flop to the next. There are three ways to fix it: give it more time (a longer clock),
+make the logic faster (fewer or stronger gates), or make the wires faster (buffers,
+shorter distances). Table~\ref{tab:timingmethods} lists what this project has used so far.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}lLL@{}}
+\toprule
+Run & Method & Effect \\
+\midrule
+1 $\rightarrow$ 2 & Longer clock: \sig{CLOCK\_PERIOD} 20 $\rightarrow$ 33.3\,ns (50 $\rightarrow$ 30\,MHz), the chip's target speed & $-$4.7\,ns $\rightarrow$ +2.29\,ns in the slow corner \\
+every run & LibreLane's own repair: buffers and resizing after global placement, timing repair after clock-tree synthesis (fanout limit 10) & works only around the cells it is given; cannot rebuild logic \\
+3 $\rightarrow$ 4 & \textbf{Faster logic before the netlist is frozen}: \sig{dft/run.sh} synthesises \sig{rv32\_soc} with ABC strategy \sig{DELAY 1} plus ABC buffering and gate sizing (\sig{synth/abc\_delay1.abc}) instead of \sig{AREA 0} & logic delay 24.4 $\rightarrow$ 10.0\,ns (slow corner, before wires); +16\,\% area; result in run~4 \\
+not used & A tighter clock target for synthesis (\sig{CLOCK=20}) & no effect: neither ABC script reads the target \\
+not used & Timing repair after global routing (\sig{RUN\_POST\_GRT\_RESIZER\_TIMING}) & held back; run~4 keeps the template's flow settings so the change is measured alone \\
+fallback & Lower clock (about 25\,MHz) or take the scan chain out & only if run~4 still fails \\
+\bottomrule
+\end{tabularx}
+\caption{\label{tab:timingmethods}Methods used against setup violations.}
+\end{table}
+
+Every local synthesis now prints a comparison against the previous run and run~3's netlist
+(Section~\ref{sec:synth}), so the logic delay is checked before a push, not after a
+hardening run.
 
 \subsection{Risks}
 \begin{itemize}
 \item \textbf{Area}: resolved. The design fits 3$\times$2 tiles at 56\,\% utilisation; 2$\times$2 would need about 82\,\%.
-\item \textbf{Timing}: resolved. 30\,MHz is met in every corner (worst setup slack +2.3\,ns, slow corner; Section~\ref{sec:run2}). Slew, fanout and capacitance warnings are still open.
+\item \textbf{Timing}: met without scan (+2.3\,ns, Section~\ref{sec:run2}); \textbf{failed with scan} in run~3 ($-$5.49\,ns in the slow corner, Section~\ref{sec:run3}); the scan netlist is now synthesised for delay (Section~\ref{sec:delaymap}), not yet hardened. Slew, fanout and capacitance warnings are still open.
 \item \textbf{SPI over the I/O pads}: the MISO round trip must fit in 33\,ns at 30\,MHz.
 \item \textbf{Pmod pinout}: checked against the Tiny Tapeout pinout spec and the Pmod README. Matters only on real hardware.
 \item \textbf{In-circuit programming hand-over}: the board must release the bus before releasing reset. Matters only on real hardware.
@@ -1819,7 +2082,9 @@ The slew, fanout and capacitance warnings are still open.
 \item \emph{Done:} datasheet (\sig{docs/info.md}) and first hardening run in GitHub CI: DRC, LVS, antenna, precheck and gate-level test pass (Section~\ref{sec:run1}).
 \item \emph{Done:} \sig{CLOCK\_PERIOD} 33.3\,ns; setup and hold met in every corner (Section~\ref{sec:run2}).
 \item \emph{Done:} scan chain and ATPG with Fault (Section~\ref{sec:dft}); the chip is now built from the scan netlist.
-\item Third hardening run with the scan chain: confirm area, timing and the gate-level scan test.
+\item \emph{Done:} third hardening run with the scan chain: DRC, LVS, precheck and 19/19 gate-level tests pass; setup fails in the slow corner (Section~\ref{sec:run3}).
+\item \emph{Done:} delay-oriented synthesis before Fault: logic delay 26.7 $\rightarrow$ 10.5\,ns in the slow corner (Section~\ref{sec:delaymap}).
+\item Fourth hardening run to confirm timing with the scan chain; if it still fails, 25\,MHz or take the chain out.
 \item Clear the slew, fanout and capacitance warnings.
 \item Clean GDS with DRC, LVS and timing passing: \textbf{end of project}. No shuttle submission.
 \end{enumerate}
@@ -1841,7 +2106,8 @@ File & Contents \\
 \sig{src/spi\_mem.v} & SPI master for flash and PSRAM \\
 \sig{src/uart.v} & 8N1 UART transmitter and receiver \\
 \sig{src/config.json} & LibreLane settings \\
-\sig{synth/run.sh} & Local SKY130 synthesis (same steps as CI) \\
+\sig{synth/run.sh} & Local SKY130 synthesis (same steps as CI); \sig{ABC\_SCRIPT=} picks the ABC script \\
+\sig{synth/abc\_area0.abc}, \sig{abc\_delay1.abc} & LibreLane's \sig{AREA 0} (default) and \sig{DELAY 1} ABC scripts; \sig{dft/run.sh} uses \sig{DELAY 1} \\
 \sig{dft/run.sh}, \sig{dft/sky130\_fd\_sc\_hd.yml} & Scan-chain and ATPG flow with Fault; cell config \\
 \sig{test/tb.v}, \sig{test/test.py} & Testbench top with SPI memory models; cocotb tests \\
 \sig{test/rvasm.py}, \sig{test/iss.py} & RV32 assembler; reference instruction-set simulator \\
@@ -1970,6 +2236,7 @@ RTL & Register-Transfer Level: the hardware described in Verilog as registers an
 GDS (GDSII) & Graphic Design System II: the layout file format sent to the fab. \\
 PDK & Process Design Kit: cell libraries, rules and models for a process. \\
 Synthesis & Translating RTL into a netlist of standard cells (Yosys). \\
+ABC & The logic optimiser inside Yosys synthesis (from UC Berkeley; the name is not an abbreviation): it simplifies the logic between flip-flops and maps it to library cells. A script sets the goal: LibreLane's default (\sig{AREA 0}) maps for small area and ignores the clock; the \sig{DELAY} scripts map for speed (Section~\ref{sec:delaymap}). \\
 Netlist & List of cells and the wires between them. \\
 CTS & Clock Tree Synthesis: building the buffered network that distributes the clock. \\
 STA & Static Timing Analysis: checks every path meets the clock period without simulation (OpenSTA). \\

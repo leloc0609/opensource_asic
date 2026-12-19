@@ -24,6 +24,7 @@ The SKY130 PDK comes from ciel, as for `synth/run.sh`.
 ATPG=0 ./dft/run.sh     # without ATPG (about 30 s)
 cd test && make GATES=dft   # 18 functional tests (test mode off) + scan shift test
                             # on src/rv32_soc_scan.v under the RTL top
+ABC_SCRIPT=synth/abc_area0.abc ./dft/run.sh   # area mapping instead (as in run 3)
 ```
 
 Outputs go to `dft/out/` (not in git): `netlist.v` (rv32_soc before scan),
@@ -35,11 +36,29 @@ and the boundary flip-flops changed from `dfrtp_1` to `dfrtp_2`.
 
 | Step | Tool | Result |
 |---|---|---|
-| Synthesis of `rv32_soc` | `synth/run.sh` (`TOP_MODULE=rv32_soc`) | 3,675 cells, 801 flip-flops (all `dfxtp_2`), 45,240 µm² |
+| Synthesis of `rv32_soc` | `synth/run.sh` (`TOP_MODULE=rv32_soc`, `ABC_SCRIPT=synth/abc_delay1.abc`) | 4,927 cells, 801 flip-flops (all `dfxtp_2`), 52,614 µm²; slowest logic path 10.5 ns in the slow corner |
 | Cut | `fault cut` | each flip-flop becomes a pseudo input + pseudo output |
 | ATPG | `fault atpg`, internal random generator | scan test vectors |
-| Scan chain | `fault chain` | 801 scan muxes + 23 boundary-scan cells = 824-bit chain; 4,532 cells, 55,207 µm² (+22 %) |
+| Scan chain | `fault chain` | 801 scan muxes + 23 boundary-scan cells = 824-bit chain; 5,784 cells, 62,581 µm² (+19 %) |
 | Check | `make GATES=dft` | 18/18 functional tests with test mode off; 824-bit shift test passes |
+
+## Reports
+
+`dft/run.sh` prints two comparison tables, one after synthesis (`rv32_soc`) and
+one for the chained netlist (`rv32_soc_scan`), each against the previous run and
+run 3's netlist (see `synth/README.md`). Logic delay, slow corner, no wires:
+24.4 ns for run 3's `rv32_soc`, 10.0 ns now; 10.6 ns with the scan chain.
+
+## Why the synthesis maps for delay
+
+The scan netlist reaches LibreLane frozen: LibreLane can buffer and resize its
+cells but not rebuild the logic. So the logic depth is decided here. With
+LibreLane's default ABC script (`AREA 0`, `synth/abc_area0.abc`) the slowest
+logic path is 26.7 ns in the slow corner, and hardening run 3 missed setup by
+5.5 ns. `synth/abc_delay1.abc` is LibreLane's `DELAY 1` script with ABC buffering
+and gate sizing: 10.5 ns for 16 % more area. The clock period makes no
+difference with either script (neither reads Yosys's `-D` target), so
+`CLOCK=20` alone does nothing.
 
 ## Pins (`src/project.v`)
 

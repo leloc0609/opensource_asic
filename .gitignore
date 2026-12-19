@@ -22,3 +22,4 @@ dft/out/
 # pyverilog parser tables (written by Fault)
 parser.out
 parsetab.py
+synth/history/*.jsonl

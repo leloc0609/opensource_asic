@@ -4,6 +4,7 @@
 #
 #   ./dft/run.sh            # synth -> cut -> atpg -> chain, outputs in dft/out/
 #   ATPG=0 ./dft/run.sh     # skip ATPG (about 4 minutes)
+#   ABC_SCRIPT=synth/abc_area0.abc ./dft/run.sh   # area mapping, as before rev 0.17
 #
 # Needs: .venv with fault-dft (pip install fault-dft), iverilog and yosys on PATH,
 # and the SKY130 PDK from ciel (see synth/run.sh).
@@ -33,7 +34,13 @@ quiet() { grep -v "LALR\|shift/reduce\|UNIT_DELAY" || true; }
 
 echo "== 1. synthesize rv32_soc (no I/O top) with synth/run.sh"
 RTL="$ROOT/src/rv32_soc.v $ROOT/src/rv_core.v $ROOT/src/spi_mem.v $ROOT/src/uart.v"
-TOP_MODULE=rv32_soc SRC_FILES="$RTL" OUT="$OUT" "$ROOT/synth/run.sh"
+# Delay-oriented mapping (LibreLane's DELAY 1 strategy, with ABC buffering
+# and gate sizing). This netlist reaches LibreLane frozen, so its logic depth
+# is fixed here: with the default area mapping (AREA 0) run 3 missed setup by
+# 5.5 ns in the slow corner. The clock period does not change the result:
+# neither ABC script reads Yosys's -D target.
+ABC_SCRIPT="${ABC_SCRIPT:-$ROOT/synth/abc_delay1.abc}"
+TOP_MODULE=rv32_soc SRC_FILES="$RTL" OUT="$OUT" ABC_SCRIPT="$ABC_SCRIPT" "$ROOT/synth/run.sh"
 
 echo "== 2. fault cut: flip-flops become pseudo inputs/outputs"
 "$FAULT" cut "$OUT/netlist.v" -s "$DFT/sky130_fd_sc_hd.yml" "${COMMON[@]}" \
@@ -63,10 +70,9 @@ echo "== 5. write src/rv32_soc_scan.v (the netlist the chip is built from)"
 } > "$ROOT/src/rv32_soc_scan.v"
 grep -c "^module rv32_soc_scan(" "$ROOT/src/rv32_soc_scan.v" >/dev/null
 
-echo "== 6. area before and after"
-for f in netlist chained; do
-  printf '%-8s ' "$f"
-  yosys -q -p "read_liberty -lib $LIB; read_verilog $OUT/$f.v; hierarchy -top rv32_soc; tee -o /dev/stdout stat -liberty $LIB" \
-    | awk '/ cells$/ {c=$1} /Chip area/ {printf "%s cells, %.0f um^2\n", c, $NF}'
-done
+echo "== 6. report: chained netlist against the previous run and run 3"
+mkdir -p "$OUT/chained"
+yosys -q -p "read_liberty -lib $LIB; read_verilog $OUT/chained.v; hierarchy -top rv32_soc; tee -q -o $OUT/chained/stat.rpt stat -liberty $LIB; tee -q -o $OUT/chained/chk.rpt check"
+ABC_SCRIPT="$ABC_SCRIPT" python3 "$ROOT/synth/report.py" "$OUT/chained" rv32_soc rv32_soc_scan "$OUT/chained.v" \
+  || echo "(synth/report.py failed)"
 echo "Next: cd test && make GATES=dft   (18 functional tests + scan shift test)"

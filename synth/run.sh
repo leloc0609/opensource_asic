@@ -42,6 +42,7 @@ EOF
 SOURCES="${SRC_FILES:-$SOURCES}"     # SRC_FILES="a.v b.v" ./synth/run.sh overrides info.yaml
 CLOCK_NS="${CLOCK:-$CLOCK_NS}"     # CLOCK=20 ./synth/run.sh overrides config.json
 TOP="${TOP_MODULE:-$TOP}"          # TOP_MODULE=rv32_soc ./synth/run.sh synthesizes a submodule
+ABC_SCRIPT="${ABC_SCRIPT:-$ROOT/synth/abc_area0.abc}"   # ABC_SCRIPT=synth/abc_delay1.abc picks a delay-oriented mapping
 CLOCK_PS=$(python3 -c "print(round($CLOCK_NS*1000))")
 
 # Cells LibreLane must not use (same files as in CI)
@@ -94,7 +95,7 @@ simplemap
 techmap -map $TECH/latch_map.v
 simplemap
 dfflibmap -liberty $LIB $DONT_USE
-abc -script $ROOT/synth/abc_area0.abc -D $CLOCK_PS -constr $OUT/abc.sdc -liberty $LIB $DONT_USE
+abc -script $ABC_SCRIPT -D $CLOCK_PS -constr $OUT/abc.sdc -liberty $LIB $DONT_USE
 setundef -zero
 hilomap -hicell sky130_fd_sc_hd__conb_1 HI -locell sky130_fd_sc_hd__conb_1 LO
 splitnets
@@ -108,19 +109,8 @@ EOF
 echo "Synthesizing $TOP for SKY130 ($SCL, tt corner), clock ${CLOCK_NS} ns..."
 yosys -q -l "$OUT/yosys.log" -s "$OUT/synth.ys"
 
-python3 - "$OUT/stat.rpt" "$OUT/chk.rpt" <<'EOF'
-import re, sys
-stat = open(sys.argv[1]).read()
-cells = re.findall(r"^\s+(\d+)\s+[\d.E+]+\s+cells$", stat, re.M) or re.findall(r"^\s+(\d+)\s+cells$", stat, re.M)
-area = re.search(r"Chip area for (?:top )?module.*?:\s*([\d.]+)", stat)
-ff = sum(int(n) for n, c in re.findall(r"^\s+(\d+)\s+[\d.E+]*\s*(sky130_fd_sc_hd__d\w*)$", stat, re.M))
-types = re.findall(r"^\s+(\d+)\s+[\d.E+]*\s*(sky130_fd_sc_hd__\w+)$", stat, re.M)
-print(f"cells:      {cells[-1] if cells else '?'}")
-print(f"flip-flops: {ff}")
-print(f"cell area:  {float(area.group(1)):,.0f} um^2" if area else "cell area:  ?")
-print("top cells:  " + ", ".join(f"{n} {c.replace('sky130_fd_sc_hd__','')}" for n, c in sorted(types, key=lambda t: -int(t[0]))[:6]))
-chk = open(sys.argv[2]).read()
-probs = re.findall(r"^Warning:.*$", chk, re.M)
-print(f"check:      {len(probs)} problem(s)" + ("" if not probs else ": " + probs[0]))
-EOF
+# Summary, saved in synth/history/<top>.jsonl and compared with the previous
+# run and with run 3's netlist (synth/report.py)
+ABC_SCRIPT="$ABC_SCRIPT" python3 "$ROOT/synth/report.py" "$OUT" "$TOP" "$TOP" \
+  || echo "(synth/report.py failed; the netlist itself is fine)"
 echo "Netlist: ${OUT#$ROOT/}/netlist.v   Report: ${OUT#$ROOT/}/stat.rpt"

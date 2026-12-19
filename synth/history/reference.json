@@ -1,0 +1,65 @@
+{
+ "rv32_soc": {
+  "commit": "4ceefb6",
+  "label": "rv32_soc",
+  "top": "rv32_soc",
+  "abc_script": "abc_area0.abc",
+  "cells": 3679,
+  "flip_flops": 801,
+  "area_um2": 45233,
+  "buffers": 8,
+  "check_problems": 0,
+  "top_cells": {
+   "mux2_1": 1096,
+   "dfxtp_2": 801,
+   "or2_2": 156,
+   "a22o_2": 140,
+   "nor2_2": 134,
+   "o211a_2": 133
+  },
+  "logic_delay_ss_ns": 24.4,
+  "note": "netlist of hardening run 3 (area mapping, AREA 0)"
+ },
+ "tt_um_leloc0609_rv32": {
+  "commit": "4ceefb6",
+  "label": "tt_um_leloc0609_rv32",
+  "top": "tt_um_leloc0609_rv32",
+  "abc_script": "abc_area0.abc",
+  "cells": 4563,
+  "flip_flops": 825,
+  "area_um2": 55391,
+  "buffers": 27,
+  "check_problems": 0,
+  "top_cells": {
+   "mux2_1": 1932,
+   "dfxtp_2": 802,
+   "or2_2": 156,
+   "a22o_2": 140,
+   "nor2_2": 134,
+   "o211a_2": 133
+  },
+  "logic_delay_ss_ns": 24.6,
+  "note": "netlist of hardening run 3 (area mapping, AREA 0)"
+ },
+ "rv32_soc_scan": {
+  "commit": "4ceefb6",
+  "label": "rv32_soc_scan",
+  "top": "rv32_soc_scan",
+  "abc_script": "abc_area0.abc",
+  "cells": 4536,
+  "flip_flops": 824,
+  "area_um2": 55229,
+  "buffers": 8,
+  "check_problems": 0,
+  "top_cells": {
+   "mux2_1": 1930,
+   "dfxtp_2": 801,
+   "or2_2": 156,
+   "a22o_2": 140,
+   "nor2_2": 134,
+   "o211a_2": 133
+  },
+  "logic_delay_ss_ns": 24.6,
+  "note": "netlist of hardening run 3 (area mapping, AREA 0)"
+ }
+}

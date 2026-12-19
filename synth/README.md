@@ -21,8 +21,25 @@ brew install yosys                            # if not installed
 
 ```bash
 ./synth/run.sh               # clock from src/config.json, sources from info.yaml
-CLOCK=20 ./synth/run.sh      # try another clock period (ns)
+CLOCK=20 ./synth/run.sh      # another clock period (ns): note below
+ABC_SCRIPT=synth/abc_delay1.abc ./synth/run.sh   # delay-oriented mapping (used by dft/run.sh)
 ```
+
+The clock period does not change the netlist: Yosys passes it to ABC only where
+the ABC script asks for it (`{D}`), and neither `abc_area0.abc` (LibreLane's
+default `AREA 0`) nor `abc_delay1.abc` (LibreLane's `DELAY 1` with ABC buffering
+and sizing) does. The strategy is what changes the logic: on `rv32_soc` the
+slowest logic path in the slow corner is 26.7 ns with `AREA 0` and 10.5 ns with
+`DELAY 1`, for 16 % more area.
+
+Every run ends with a report that compares the netlist with the previous run
+and with the netlist of hardening run 3 (`synth/history/reference.json`): cells,
+flip-flops, area, buffers, logic delay and check problems. Each run is appended to
+`synth/history/<top>.jsonl` (not committed). The logic delay is the slowest path
+between flip-flops in the slow corner (ss, 100 °C, 1.60 V) as ABC's timer sees
+it, without wires; nets with more than 50 loads (the scan shift and test nets,
+which LibreLane buffers) count as ideal. `synth/report.py` does this, and
+`dft/run.sh` also runs it on the chained netlist.
 
 Output in `synth/out/` (not committed): `netlist.v`, `stat.rpt` (cells and area),
 `chk.rpt`, `yosys.log`, and the generated `synth.ys`.
