@@ -53,7 +53,7 @@
 \title{\textbf{RV32E Microcontroller for Tiny Tapeout}\\[4pt]
        \large Design document --- \texttt{tt\_um\_leloc0609\_rv32}}
 \author{Le Loc}
-\date{Revision 0.12 --- 19 December 2026}
+\date{Revision 0.14 --- 19 December 2026}
 
 \begin{document}
 \maketitle
@@ -61,7 +61,7 @@
 
 \textbf{Status.} RTL drafted (\sig{src/project.v}, \sig{rv\_core.v}, \sig{spi\_mem.v}, \sig{uart.v});
 Verilator \sig{-Wall} lint clean. RTL simulation: 18 tests pass against a reference model
-(Section~\ref{sec:verif}). \emph{Not yet hardened.}
+(Section~\ref{sec:verif}). First hardening run (Section~\ref{sec:run1}): 3$\times$2 tiles; DRC, LVS, the Tiny Tapeout precheck and the gate-level test pass; setup timing still fails in the slow corner at the template's 20\,ns constraint.
 
 \textbf{Scope.} This is an experimental project. It ends at a clean GDS that passes the
 layout and Tiny Tapeout checks; the design will \emph{not} be submitted to a shuttle or fabricated.
@@ -90,10 +90,10 @@ Item & Choice \\
 ISA & RV32E (16 registers), base integer instructions; no M/C/F, no CSRs or interrupts \\
 Microarchitecture & Multi-cycle, one shared 32-bit adder, single-port register file (rs1 read during fetch), 1-bit/cycle shifter \\
 Process / rules & SkyWater SKY130A, \sig{sky130\_fd\_sc\_hd} cells; Tiny Tapeout ttsky27a template (not submitted) \\
-Clock & 30\,MHz target; timing closed at 25\,ns (40\,MHz) proposed for margin \\
+Clock & 30\,MHz target. First run, at the template's 20\,ns: slow corner needs $\approx$24.7\,ns; rerun at 33.3\,ns next \\
 Memory & External: 16\,MB SPI flash (code) + 2 $\times$ 8\,MB PSRAM (data), 1-bit SPI, SCK = 15\,MHz \\
 Peripherals & GPIO (7 out, 8 in), UART 8N1 at 115\,200 baud, 32-bit timer \\
-Size estimate & $\approx$4.1k generic cells; target 2$\times$2 tiles, 3$\times$2 likely \\
+Size & 4\,079 generic / 3\,752 SKY130 cells, 801 flip-flops; 3$\times$2 tiles at 56\,\% utilisation \\
 Performance & $\approx$132 clocks per ALU instruction ($\approx$0.23 MIPS at 30\,MHz) \\
 \bottomrule
 \end{tabularx}
@@ -1068,6 +1068,79 @@ make internal logic metastable.
 \caption{Sending \texttt{'A'} (0x41): start bit, 8 data bits LSB first, stop bit.}
 \end{figure}
 
+Figure~\ref{fig:uartblk} shows what synthesis builds from \sig{uart.v}: 66 flip-flops in
+seven registers, plus counters and comparators. The 9-bit \sig{tx\_sr} becomes 8 flip-flops:
+its top bit only ever receives the stop bit's 1 and has no reset, so Yosys replaces it with a
+constant.
+
+\begin{figure}[htbp]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  ff/.style={draw,thick,fill=accent!12,minimum height=11mm,minimum width=24mm,align=center,font=\small},
+  lg/.style={draw,thick,fill=soft,rounded corners=2pt,minimum height=8mm,align=center,font=\scriptsize},
+  io/.style={font=\small\ttfamily},
+  w/.style={-{Stealth[length=2mm]},thick},
+  note/.style={font=\scriptsize,text=mute,align=left}]
+% ---- TX ----
+\node[font=\bfseries,anchor=west] at (-1.2,1.3) {Transmitter (29 flip-flops)};
+\node[io] (div) at (-1,0) {div};
+\node[lg] (dm1) at (1.4,0) {div $-$ 1};
+\node[lg] (cmux) at (4.0,0) {load or\\count down};
+\node[ff] (tcnt) at (6.9,0) {\textbf{tx\_cnt}\\16 FF};
+\node[lg] (tz) at (9.8,0) {$=0$ ?\\bit period over};
+\draw[w] (div) -- (dm1); \draw[w] (dm1) -- (cmux); \draw[w] (cmux) -- (tcnt); \draw[w] (tcnt) -- (tz);
+\draw[w] (tcnt.south) -- ++(0,-0.35) -| node[pos=0.25,below,note]{$-1$ each clock} (cmux.south);
+\node[io] (start) at (-1,-2.0) {tx\_start};
+\node[ff] (tbits) at (6.9,-2.0) {\textbf{tx\_bits}\\4 FF};
+\node[lg] (tb0) at (9.8,-2.0) {$\neq 0$ ?};
+\node[io] (busy) at (12.2,-2.0) {tx\_busy};
+\draw[w] (start) -- node[above,note]{load 10} (tbits);
+\draw[w] (tbits) -- (tb0); \draw[w] (tb0) -- (busy);
+\draw[w] (tz.south) -- node[right,note]{$-1$ per bit} (tbits.north east -| tz.south);
+\node[io] (tdata) at (-1,-4.0) {tx\_data};
+\node[ff] (tsr) at (6.9,-4.0) {\textbf{tx\_sr}\\8 FF};
+\node[note] at (6.9,-4.95) {(stop-bit 1 is a constant:\\Yosys removed that FF)};
+\draw[w] (tdata) -- node[above,note]{load on start} (tsr);
+\draw[w] ($(tsr.north)+(0.7,0)$) -- ++(0,0.45) -- node[above,note]{shift right each bit, 1 in at top} ++(-1.4,0) -- ($(tsr.north)+(-0.7,0)$);
+\node[lg] (txmux) at (9.8,-4.0) {1 idle / 0 start /\\tx\_sr[0] / 1 stop};
+\node[ff,minimum width=14mm] (txff) at (12.2,-4.0) {\textbf{tx}\\1 FF};
+\node[io] (txpin) at (14.3,-4.0) {uo\_out[4]};
+\draw[w] (tsr) -- (txmux); \draw[w] (txmux) -- (txff); \draw[w] (txff) -- (txpin);
+% ---- RX ----
+\begin{scope}[yshift=-7.6cm]
+\node[font=\bfseries,anchor=west] at (-1.2,1.6) {Receiver (37 flip-flops)};
+\node[io] (rxin) at (-1,0) {rx\_in};
+\node[lg] (sdet) at (1.6,0) {start detect\\(low while idle)};
+\node[lg] (rmux) at (4.3,0) {load div/2, div$-$1\\or count down};
+\node[ff] (rcnt) at (7.2,0) {\textbf{rx\_cnt}\\16 FF};
+\node[lg] (rz) at (10.0,0) {$=0$ ?\\middle of bit};
+\draw[w] (rxin) -- (sdet); \draw[w] (sdet) -- (rmux); \draw[w] (rmux) -- (rcnt); \draw[w] (rcnt) -- (rz);
+\draw[w] (rcnt.south) -- ++(0,-0.35) -| node[pos=0.25,below,note]{$-1$ each clock} (rmux.south);
+\node[note] at (4.3,0.85) {div/2: first sample in the\\middle of the start bit};
+\node[ff] (rbits) at (7.2,-2.0) {\textbf{rx\_bits}\\4 FF};
+\node[note,anchor=west] at (8.6,-2.0) {10 start, 9..2 data, 1 stop, 0 idle};
+\draw[w] (rz.south) -- ++(0,-0.6) -| node[pos=0.25,above,note]{$-1$ per bit} (rbits.north);
+\draw[w] (sdet.south) |- node[pos=0.75,above,note]{load 10} (rbits.west);
+\node[ff] (rsr) at (7.2,-4.0) {\textbf{rx\_sr}\\8 FF};
+\draw[w] (rxin.south) |- node[pos=0.75,above,note]{sample in bit middle, shift right} (rsr.west);
+\node[ff] (rdata) at (12.0,-4.0) {\textbf{rx\_data}\\8 FF};
+\draw[w] (rsr) -- node[above,note]{stop bit OK} (rdata);
+\node[io] (rdpin) at (14.4,-4.0) {rx\_data};
+\draw[w] (rdata) -- (rdpin);
+\node[ff,minimum width=14mm] (rv) at (12.0,-6.0) {\textbf{rx\_valid}\\1 FF};
+\node[io] (rvpin) at (14.4,-6.0) {rx\_valid};
+\node[io] (rclr) at (-1,-6.0) {rx\_clear};
+\draw[w] (rv) -- (rvpin);
+\draw[w] (rclr) -- node[above,note]{clear (CPU reads UART\_DATA)} (rv);
+\draw[w] (rdata.south) ++(-0.6,0) -- node[left,note]{set at the same time} ($(rv.north)+(-0.6,0)$);
+\end{scope}
+\end{tikzpicture}}
+\caption{\label{fig:uartblk}UART after synthesis (pink: registers, grey: logic). 66 flip-flops,
+323 generic gates. Clock and reset not drawn; \sig{ui\_in}, and with it RX, passes a
+2-flop synchroniser in \sig{project.v} first.}
+\end{figure}
+
 \subsection{Timer}
 TIMER is a free-running 32-bit counter that adds 1 every clock (wraps after 143\,s at
 30\,MHz). A store loads it. Software measures time with unsigned differences, which stay
@@ -1416,7 +1489,7 @@ nothing: x0 has no storage and always reads 0.}
 
 \subsection{Not covered yet}
 \begin{itemize}[nosep]
-\item Gate-level simulation: same tests on the hardened netlist, after the first LibreLane run.
+\item Gate-level timing: the gate-level test runs the 18 tests on the hardened netlist (all pass, Section~\ref{sec:run1}), but with zero wire delays; real delays are checked by STA, not by simulation.
 \item Real I/O timing: the memory models answer with zero delay; the pad and board delays
 are checked by STA, not by simulation.
 \item UART receive corner cases: framing errors, overrun (a new byte overwrites an unread
@@ -1429,6 +1502,7 @@ and instruction fetch from I/O addresses.
 \begin{lstlisting}[language=bash]
 python3.12 -m venv .venv && .venv/bin/pip install -r test/requirements.txt
 cd test && PATH=../.venv/bin:$PATH make -B     # RTL; GATES=yes for the netlist
+./synth/run.sh && cd test && make -B GATES=synth   # local SKY130 netlist
 \end{lstlisting}
 Waveforms are written to \sig{test/tb.fst} (GTKWave or Surfer).
 
@@ -1466,9 +1540,9 @@ Stage & Tool & Notes \\
 \midrule
 Simulation & Icarus Verilog, cocotb 2.1 & Testbench with SPI flash/PSRAM models; Python assembler and reference ISS; 18 tests pass (Section~\ref{sec:verif}) \\
 Lint & Verilator & \texttt{--lint-only -Wall}, currently clean \\
-Synthesis & Yosys & Maps RTL to \sig{sky130\_fd\_sc\_hd} cells \\
+Synthesis & Yosys & Maps RTL to \sig{sky130\_fd\_sc\_hd} cells: 3\,752 cells in CI; also locally with \sig{synth/run.sh} (Section~\ref{sec:synth}) \\
 Place \& route, CTS & OpenROAD & Floorplan fixed by tile count; 60\,\% placement density \\
-Timing & OpenSTA & Setup and hold across corners; 25\,ns proposed constraint \\
+Timing & OpenSTA & Setup and hold across corners; template constraint 20\,ns, to be set to 33.3\,ns \\
 DRC, LVS, GDS & Magic, Netgen, KLayout & Zero violations required \\
 Orchestration & LibreLane 3.0.17 & Same version as the ttsky27a CI action \\
 Integration & tt-support-tools, tt-gds-action & Local hardening, precheck, GL test, 3D viewer \\
@@ -1479,29 +1553,111 @@ Documentation & Tectonic (\LaTeX) & This document \\
 \end{table}
 
 %=====================================================================
-\section{Area, risks and status}
+\section{Synthesis, hardening, risks and status}
 
-\subsection{Area estimate}
-Generic Yosys synthesis (before technology mapping) gives about 3.4k cells for the core
-and SPI controller and about 0.7k for the peripherals, 4.1k in total. The real
-SKY130 area comes from the first LibreLane run and decides between 2$\times$2 and
-3$\times$2 tiles.
+\subsection{Synthesis}\label{sec:synth}
+Synthesis turns the RTL into a netlist of logic gates and flip-flops. It is run in three ways.
+\begin{itemize}
+\item \textbf{Generic} (Yosys 0.72 on a laptop, \sig{synth}): maps to Yosys's own simple
+gates (AND, OR, MUX, flip-flop). Fast, no PDK needed, good for comparing design options.
+\item \textbf{SKY130} (inside the first LibreLane run): maps to real
+\sig{sky130\_fd\_sc\_hd} cells. The library has complex cells (for example a 4-input
+multiplexer or an AND-OR-invert), so the same logic needs fewer cells.
+\item \textbf{SKY130 on a laptop} (\sig{synth/run.sh}): the same SKY130 mapping without the
+full flow, in about 3\,s. It uses the PDK version, excluded cells, ABC script, timing target
+and load of the CI run, with the standard cells fetched by \sig{ciel} ($\approx$760\,MB).
+At 20\,ns it gives 3\,675 cells and 45\,300\,\textmu m$^2$, within about 2\,\% of CI (Yosys
+0.72 instead of 0.62). Its netlist passes all 18 tests with the SKY130 cell models
+(\sig{make GATES=synth}, about 1 minute). Use it before every push that starts a hardening run.
+\end{itemize}
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{@{}lrrl@{}}
+\toprule
+Block & Generic cells & Flip-flops & Biggest part \\
+\midrule
+\sig{rv\_core} & 3\,121 & 618 & register file: 480 FF and the 16:1 read multiplexers \\
+\sig{uart} & 323 & 66 & two 16-bit bit-period counters \\
+\sig{spi\_mem} & 224 & 45 & 32-bit shift register \\
+\sig{project.v} (I/O, timer) & 411 & 73 & 32-bit timer, synchronisers, I/O registers \\
+\midrule
+Total, generic & 4\,079 & 802 & \\
+Total, SKY130 cells (CI) & 3\,752 & 801 & 45\,900\,\textmu m$^2$ of cells before placement \\
+Total, SKY130 cells (laptop) & 3\,675 & 801 & 45\,300\,\textmu m$^2$, same settings, Yosys 0.72 \\
+\bottomrule
+\end{tabular}
+\caption{\label{tab:synth}Synthesis results. The core is three quarters of the design; the
+register file is most of the core.}
+\end{table}
+
+\subsection{First hardening run}\label{sec:run1}
+The first full LibreLane run ran in GitHub CI (\sig{gds} workflow, 19 December 2026) with
+the template's \sig{config.json}: 60\,\% target density and a 20\,ns (50\,MHz) clock
+constraint, stricter than the 30\,MHz target.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}lL@{}}
+\toprule
+Check & Result \\
+\midrule
+Size & 3$\times$2 tiles, 508.8\,$\times$\,225.8\,\textmu m; 6\,779 standard cells (62\,100\,\textmu m$^2$), 56\,\% utilisation; the rest is filler \\
+Added by the flow & 1\,297 timing-repair buffers (734 for hold), 126 clock-tree cells, 1\,577 tap cells, 27 antenna diodes \\
+Routing & 187\,mm of wire; 0 routing DRC errors after 6 iterations \\
+DRC (Magic, KLayout) & 0 violations \\
+LVS (Netgen) & 0 errors: the layout matches the netlist \\
+Antenna & 0 violating nets \\
+Hold timing & met in every corner (worst slack +0.11\,ns, fast corner) \\
+Setup timing at 20\,ns & typical corner +7.7\,ns, fast +12.3\,ns, \textbf{slow corner $-$4.7\,ns} (ss, 100\,\textdegree C, 1.60\,V; 122 failing endpoints) \\
+Electrical warnings & max slew 1\,521 pins (slow corner; 378 typical), max fanout 50, max capacitance 19 (slow corner) \\
+Tiny Tapeout precheck & all 19 checks pass \\
+Gate-level test & all 18 tests pass on the hardened netlist with SKY130 cell models (338\,s of simulation in CI) \\
+3D viewer & not published: GitHub Pages is not enabled for the repository \\
+\bottomrule
+\end{tabularx}
+\caption{\label{tab:run1}First hardening run.}
+\end{table}
+
+\textbf{Reading the results.}
+\begin{itemize}
+\item \textbf{Area.} 3$\times$2 tiles is the right size. 2$\times$2 tiles would put the same
+62\,100\,\textmu m$^2$ of cells at about 82\,\% density, too dense for the default flow.
+\item \textbf{Timing.} The slow corner needs about 24.7\,ns. At the 30\,MHz target
+(33.3\,ns) that leaves about 8.6\,ns of margin, and the proposed 25\,ns constraint would pass
+only just. This is an estimate from the 20\,ns run; the next run sets \sig{CLOCK\_PERIOD}
+to 33.3 to confirm it.
+\item \textbf{Slew, fanout and capacitance} warnings mean some nets drive too many inputs
+or switch slowly, mostly in the slow corner. They do not stop the GDS, but they make the
+timing numbers less trustworthy and should be cleared before calling the GDS clean.
+\end{itemize}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{gds-run1.jpg}
+\caption{\label{fig:gds1}Layout from the first run (3$\times$2 tiles, rendered by KLayout in
+CI). Standard-cell rows run left to right; the plain area on the right is filler.}
+\end{figure}
 
 \subsection{Risks}
 \begin{itemize}
-\item \textbf{Area}: may need 3$\times$2 tiles (still within Tiny Tapeout's limits). Fall-backs: narrower PC, 24-bit timer, latch-based register file.
+\item \textbf{Area}: resolved. The design fits 3$\times$2 tiles at 56\,\% utilisation; 2$\times$2 would need about 82\,\%.
+\item \textbf{Timing}: the slow corner needs about 24.7\,ns, so 30\,MHz should pass with margin; not yet confirmed by a run at 33.3\,ns. Slew, fanout and capacitance warnings are still open.
 \item \textbf{SPI over the I/O pads}: the MISO round trip must fit in 33\,ns at 30\,MHz.
 \item \textbf{Pmod pinout}: checked against the Tiny Tapeout pinout spec and the Pmod README. Matters only on real hardware.
 \item \textbf{In-circuit programming hand-over}: the board must release the bus before releasing reset. Matters only on real hardware.
 \item \textbf{No interrupts or traps}: SYSTEM instructions halt; acceptable for this experiment.
-\item \textbf{Verification}: the aim is a GDS that would work if it were fabricated. RTL tests pass and catch every planted bug; gate-level simulation and UART receive corner cases are still open (Section~\ref{sec:verif}).
+\item \textbf{Verification}: the aim is a GDS that would work if it were fabricated. RTL tests pass and catch every planted bug; the 18 tests also pass on the hardened netlist; UART receive corner cases are still open (Section~\ref{sec:verif}).
 \end{itemize}
 
 \subsection{Next steps}
 \begin{enumerate}
 \item \emph{Done:} verification environment and RTL tests (18 pass, Section~\ref{sec:verif}).
-\item First LibreLane hardening run: area, timing, tile count.
-\item Datasheet (\sig{docs/info.md}), gate-level simulation, and the Tiny Tapeout precheck run locally and in GitHub CI.
+\item \emph{Done:} datasheet (\sig{docs/info.md}) and first hardening run in GitHub CI: DRC, LVS, antenna, precheck and gate-level test pass (Section~\ref{sec:run1}).
+\item Set \sig{CLOCK\_PERIOD} to 33.3\,ns and rerun; confirm setup timing in every corner.
+\item Clear the slew, fanout and capacitance warnings.
 \item Clean GDS with DRC, LVS and timing passing: \textbf{end of project}. No shuttle submission.
 \end{enumerate}
 
@@ -1552,7 +1708,7 @@ CPU & Central Processing Unit: the part that fetches and executes instructions (
 TT & Tiny Tapeout: the shared-chip programme whose template and rules this design follows (it is not submitted). \\
 ttsky27a & The Tiny Tapeout shuttle (one manufacturing run of a shared chip) on SkyWater SKY130. \\
 Shuttle & A fabrication run in which many small designs share one die and the mask cost. \\
-Tile & The unit of silicon area a Tiny Tapeout project rents (about 160\,$\times$\,110\,\textmu m); this design needs 2$\times$2 or 3$\times$2. \\
+Tile & The unit of silicon area a Tiny Tapeout project rents (about 160\,$\times$\,110\,\textmu m); this design uses 3$\times$2. \\
 SKY130, SKY130A & SkyWater's open 130\,nm CMOS process and its standard PDK variant. \\
 \sig{sky130\_fd\_sc\_hd} & The SKY130 ``high density'' standard-cell library (fd = foundry, sc = standard cell, hd = high density). \\
 Pmod & Peripheral module: a small add-on board with a standard 12-pin header (Digilent standard). \\
@@ -1649,6 +1805,13 @@ Synthesis & Translating RTL into a netlist of standard cells (Yosys). \\
 Netlist & List of cells and the wires between them. \\
 CTS & Clock Tree Synthesis: building the buffered network that distributes the clock. \\
 STA & Static Timing Analysis: checks every path meets the clock period without simulation (OpenSTA). \\
+Corner & A combination of process speed, temperature and voltage that timing is checked at: slow (ss, 100\,\textdegree C, 1.60\,V), typical (tt, 25\,\textdegree C, 1.80\,V) and fast (ff, $-$40\,\textdegree C, 1.95\,V). \\
+Slack & How much earlier than required a signal arrives; negative slack is a timing violation. \\
+Slew & How fast a signal switches between 0 and 1. Slow edges add delay and power. \\
+Fanout & The number of inputs one output drives. \\
+Utilisation & The share of the block's area covered by real cells; the rest is filler. \\
+Antenna & During manufacturing, long wires can collect charge and damage the transistor gates they connect to; diodes or wire changes prevent it. \\
+Hold buffer & A delay cell added so data does not change too soon after a clock edge. \\
 Setup / hold & The two timing checks: data must arrive before the clock edge (setup) and stay stable just after it (hold). \\
 DRC & Design Rule Check: the layout obeys the fab's geometry rules. \\
 LVS & Layout Versus Schematic: the layout matches the netlist. \\

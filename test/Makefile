@@ -8,7 +8,19 @@ TOPLEVEL_LANG ?= verilog
 SRC_DIR = $(PWD)/../src
 PROJECT_SOURCES = project.v rv_core.v spi_mem.v uart.v
 
-ifneq ($(GATES),yes)
+ifeq ($(GATES),synth)
+
+# Local SKY130 synthesis netlist from ../synth/run.sh (no power pins, no layout):
+PDK_ROOT				?= $(HOME)/.ciel
+SIM_BUILD				= sim_build/synth
+COMPILE_ARGS    += -DFUNCTIONAL
+COMPILE_ARGS    += -DSIM
+COMPILE_ARGS    += -DUNIT_DELAY=\#1
+VERILOG_SOURCES += $(PDK_ROOT)/sky130A/libs.ref/sky130_fd_sc_hd/verilog/primitives.v
+VERILOG_SOURCES += $(PDK_ROOT)/sky130A/libs.ref/sky130_fd_sc_hd/verilog/sky130_fd_sc_hd.v
+VERILOG_SOURCES += $(PWD)/../synth/out/netlist.v
+
+else ifneq ($(GATES),yes)
 
 # RTL simulation:
 SIM_BUILD				= sim_build/rtl

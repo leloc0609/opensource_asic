@@ -29,7 +29,12 @@ PATH=../.venv/bin:$PATH make -B                              # all tests, ~11 s
 PATH=../.venv/bin:$PATH make -B COCOTB_TEST_FILTER=test_alu  # one test
 ```
 
-Gate-level simulation, after hardening: copy the netlist to
-`gate_level_netlist.v` and run `make -B GATES=yes`.
+Gate-level simulation:
+
+- After local synthesis (`../synth/run.sh`, see `synth/README.md`):
+  `make -B GATES=synth` runs the tests on `synth/out/netlist.v` with the SKY130
+  cell models (about 1 minute).
+- After hardening: copy the netlist to `gate_level_netlist.v` and run
+  `make -B GATES=yes` (this is what the CI `gl_test` job does).
 
 Waveforms go to `tb.fst` (open with GTKWave or Surfer).
