@@ -1,0 +1,20 @@
+# Signals for the demo program (demo.py). Surfer shows buses in hex by default.
+# Load with: surfer tb.fst -c demo.sucl   (or: make demo-wave)
+divider_add Clock_and_reset
+variable_add tb.clk
+variable_add tb.rst_n
+divider_add SPI_bus
+variable_add tb.cs0_n
+variable_add tb.cs1_n
+variable_add tb.sck
+variable_add tb.mosi
+variable_add tb.miso
+divider_add CPU_core
+variable_add tb.user_project.soc.soc.cpu.state
+variable_add tb.user_project.soc.soc.cpu.pc
+variable_add tb.user_project.soc.soc.cpu.ir
+variable_add tb.user_project.soc.soc.cpu.mem_rdata
+variable_add tb.user_project.soc.soc.cpu.mem_done
+divider_add Pins
+variable_add tb.uo_out
+zoom_fit

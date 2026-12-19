@@ -42,3 +42,8 @@ Gate-level simulation:
   `make -B GATES=yes` (this is what the CI `gl_test` job does).
 
 Waveforms go to `tb.fst` (open with GTKWave or Surfer).
+
+Demo: `make demo-wave` runs a small example program (`demo.py`: sum 1..5,
+store and reload it through PSRAM, GPIO = 15, UART "OK") and opens the
+waveform in Surfer (`brew install surfer`) with the CPU, SPI and pin signals
+already added (`demo.sucl`).

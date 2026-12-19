@@ -71,3 +71,11 @@ COCOTB_TEST_MODULES = test
 
 # include cocotb's make rules to take care of the simulator setup
 include $(shell cocotb-config --makefiles)/Makefile.sim
+
+# Run the demo program (demo.py) and open the waveform in Surfer with its
+# signals already added (demo.sucl). Needs Surfer: brew install surfer.
+.PHONY: demo-wave
+demo-wave:
+	rm -f results.xml
+	$(MAKE) -B COCOTB_TEST_MODULES=demo
+	surfer tb.fst -c demo.sucl >/dev/null 2>&1 &
