@@ -1,47 +1,35 @@
-# Sample testbench for a Tiny Tapeout project
+# Testbench for tt_um_leloc0609_rv32
 
-This is a sample testbench for a Tiny Tapeout project. It uses [cocotb](https://docs.cocotb.org/en/stable/) to drive the DUT and check the outputs.
-See below to get started or for more information, check the [website](https://tinytapeout.com/hdl/testing/).
+Each test is a small RISC-V program. It runs on the chip RTL (Icarus Verilog,
+with SPI flash/PSRAM models on the pins) and on a Python reference model, and
+the two must agree on registers, memory, the exact cycle of every SPI
+transfer, GPIO outputs and UART bytes. See section 9 of
+`design_doc/rv32e_chip.pdf` for the full plan and results.
 
-## Setting up
-
-1. Edit [Makefile](Makefile) and modify `PROJECT_SOURCES` to point to your Verilog files.
-2. Edit [tb.v](tb.v) and replace `tt_um_example` with your module name.
+| File        | Contents                                                     |
+|-------------|--------------------------------------------------------------|
+| `tb.v`      | Top level: the chip and three SPI memory models              |
+| `test.py`   | cocotb tests (directed and random)                           |
+| `rvasm.py`  | Small RV32I assembler (no GCC toolchain needed)              |
+| `iss.py`    | Reference instruction-set simulator with the cycle model     |
 
 ## How to run
 
-To run the RTL simulation:
+From the repository root, once:
 
 ```sh
-make -B
+python3.12 -m venv .venv && .venv/bin/pip install -r test/requirements.txt
 ```
 
-To run gatelevel simulation, first harden your project and copy `../runs/wokwi/results/final/verilog/gl/{your_module_name}.v` to `gate_level_netlist.v`.
-
-Then run:
+Then:
 
 ```sh
-make -B GATES=yes
+cd test
+PATH=../.venv/bin:$PATH make -B                              # all tests, ~11 s
+PATH=../.venv/bin:$PATH make -B COCOTB_TEST_FILTER=test_alu  # one test
 ```
 
-If you wish to save the waveform in VCD format instead of FST format, edit tb.v to use `$dumpfile("tb.vcd");` and then run:
+Gate-level simulation, after hardening: copy the netlist to
+`gate_level_netlist.v` and run `make -B GATES=yes`.
 
-```sh
-make -B FST=
-```
-
-This will generate `tb.vcd` instead of `tb.fst`.
-
-## How to view the waveform file
-
-Using GTKWave
-
-```sh
-gtkwave tb.fst tb.gtkw
-```
-
-Using Surfer
-
-```sh
-surfer tb.fst
-```
+Waveforms go to `tb.fst` (open with GTKWave or Surfer).

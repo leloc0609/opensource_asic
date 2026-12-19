@@ -46,21 +46,22 @@
 
 % bus segment for timing diagrams: x1, x2, y, label
 \newcommand{\busseg}[4]{%
-  \draw[thick] (#1,#3) -- ($(#1,#3)+(0.12,0.25)$) -- ($(#2,#3)+(-0.12,0.25)$) -- (#2,#3)
+  \draw[thick,fill=white] (#1,#3) -- ($(#1,#3)+(0.12,0.25)$) -- ($(#2,#3)+(-0.12,0.25)$) -- (#2,#3)
                -- ($(#2,#3)+(-0.12,-0.25)$) -- ($(#1,#3)+(0.12,-0.25)$) -- cycle;
-  \node[font=\scriptsize] at ($(#1,#3)!0.5!(#2,#3)$) {#4};}
+  \node[font=\scriptsize,fill=white,inner sep=1pt] at ($(#1,#3)!0.5!(#2,#3)$) {#4};}
 
 \title{\textbf{RV32E Microcontroller for Tiny Tapeout}\\[4pt]
        \large Design document --- \texttt{tt\_um\_leloc0609\_rv32}}
 \author{Le Loc}
-\date{Revision 0.8 --- 18 December 2026}
+\date{Revision 0.12 --- 19 December 2026}
 
 \begin{document}
 \maketitle
 
 
 \textbf{Status.} RTL drafted (\sig{src/project.v}, \sig{rv\_core.v}, \sig{spi\_mem.v}, \sig{uart.v});
-Verilator \sig{-Wall} lint clean. \emph{Not yet simulated or hardened.}
+Verilator \sig{-Wall} lint clean. RTL simulation: 18 tests pass against a reference model
+(Section~\ref{sec:verif}). \emph{Not yet hardened.}
 
 \textbf{Scope.} This is an experimental project. It ends at a clean GDS that passes the
 layout and Tiny Tapeout checks; the design will \emph{not} be submitted to a shuttle or fabricated.
@@ -579,6 +580,193 @@ Comparisons reuse the subtraction $A + \overline{B} + 1$: \emph{equal} when the 
 zero, \emph{unsigned less} when there is no carry out, \emph{signed less} from the result's
 sign, corrected when the operand signs differ.
 
+\subsection{Register file}\label{sec:regfile}
+The register file is the CPU's own small, fast storage: sixteen numbered slots, x0 to x15,
+each holding one 32-bit value. Almost every instruction reads its inputs from registers
+and writes its result back to one: \sig{add x3, x1, x2} reads x1 and x2, adds them and
+writes the sum into x3, without touching memory. Only loads and stores move data between
+memory and registers (the RISC-V \emph{load/store} style). On this chip that matters: a
+register read costs no extra cycles, a memory access over SPI costs about 130.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  rg/.style={draw,thick,fill=soft,minimum width=26mm,minimum height=5mm,font=\scriptsize},
+  w/.style={->,thick}, >={Stealth[length=2mm]},
+  lab/.style={font=\scriptsize}]
+  % registers
+  \node[rg,fill=white,dashed] (r0) at (0,1.5) {x0 = 0 (no storage)};
+  \node[rg] (r1) at (0,0.9) {x1};
+  \node[rg] (r2) at (0,0.4) {x2};
+  \node[font=\scriptsize] at (0,-0.1) {$\vdots$};
+  \node[rg] (r15) at (0,-0.7) {x15};
+  \node[draw,thick,rounded corners=2pt,fit=(r1)(r15),inner sep=3pt] (arr) {};
+  \node[lab,anchor=north] at (arr.south) {15 $\times$ 32 flip-flops (480)};
+  % read mux
+  \draw[thick,fill=accent!10] (3.0,1.7) -- (3.8,1.2) -- (3.8,-0.5) -- (3.0,-1.0) -- cycle;
+  \node[font=\scriptsize,align=center] at (3.4,0.35) {16:1\\mux\\$\times$32};
+  \foreach \y in {0.9,0.4,-0.7} \draw[thick] (1.3,\y) -- (3.0,\y);
+  \draw[thick] (1.3,1.5) -- (3.0,1.5);
+  \draw[w] (3.8,0.35) -- node[above,lab]{rf\_rdata} (5.6,0.35);
+  \node[lab,anchor=west,align=left] at (5.65,0.35) {$\rightarrow$ A (in FETCH)\\$\rightarrow$ B (in RS2)};
+  % read address
+  \node[lab,align=left,text=accent,anchor=north west] (ra) at (3.6,-1.15) {read address:\\FETCH: \sig{mem\_rdata[18:15]} (rs1)\\otherwise: \sig{ir[23:20]} (rs2)};
+  \draw[w,accent] (ra.west) -| (3.4,-0.75);
+  % write port
+  \node[lab,align=right,anchor=east] (wd) at (-2.0,0.3) {rf\_wdata\\(result)};
+  \draw[w] (wd.east) -- (arr.west |- wd.east);
+  \node[lab,align=right,anchor=east] (wa) at (-2.0,-0.7) {write address \sig{ir[10:7]} (rd),\\enable \sig{rf\_we}\\(ignored for x0)};
+  \draw[w] (wa.east) -- (arr.west |- wa.east);
+\end{tikzpicture}
+\caption{Register file: one write port (left), one read port through a 16:1 multiplexer
+(right). Register 0 is a constant 0.}
+\end{figure}
+
+\textbf{Size.} The chip is RV32E, so it has 16 registers instead of RV32I's 32. That
+roughly halves the largest block in the core. x0 always reads 0 in RISC-V, so it has no
+storage: a read of register 0 returns a constant, and a write to it is dropped. The
+remaining 15 registers are 480 flip-flops plus a 16:1 multiplexer on each of the 32
+output bits. It is built from standard-cell flip-flops, not an SRAM: there is no small
+SRAM block in this flow, and $16\times32$ bits is small enough to build from cells. The
+parameter \sig{NUM\_REGS = 32} gives the full RV32I file; with 16, register numbers
+x16--x31 alias x0--x15.
+
+\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}[language=Verilog]
+reg  [31:0] regs [1:NUM_REGS-1];                       // x1..x15
+wire [3:0]  rf_raddr = (state == S_FETCH) ? mem_rdata[18:15]   // rs1
+                                          : ir[23:20];         // rs2
+wire [31:0] rf_rdata = (rf_raddr == 0) ? 32'b0 : regs[rf_raddr];
+always @(posedge clk)
+  if (rf_we && rf_waddr != 0) regs[rf_waddr] <= rf_wdata;      // rd = ir[10:7]
+\end{lstlisting}
+\end{minipage}
+
+\textbf{One read port, one write port.} The file reads one register per cycle, so the two
+source registers are read in different cycles (Table~\ref{tab:rfports}). A second read
+port would read both at once, but it needs a second 32-bit 16:1 multiplexer. Reading rs1
+straight from the instruction bits arriving on the memory bus in the last FETCH cycle
+gets almost the same speed for free: the only cost is the one-cycle RS2 state.
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}lL@{}}
+\toprule
+Cycle & Register file action \\
+\midrule
+Last FETCH cycle & Read rs1, addressed by \sig{mem\_rdata[18:15]} of the incoming instruction word; loaded into A at the same edge as IR \\
+RS2 & Read rs2, addressed by \sig{ir[23:20]}; loaded into B \\
+EXEC, SHIFT or MEM & Write rd (\sig{ir[10:7]}) with the result: ALU result, sum, PC+4, immediate (LUI), shift result or load data \\
+\bottomrule
+\end{tabularx}
+\caption{\label{tab:rfports}When the register file is read and written.}
+\end{table}
+
+Figure~\ref{fig:rs1timing} shows the trick cycle by cycle. During FETCH the read address
+is wired to bits [18:15] of \sig{mem\_rdata}, the word \sig{spi\_mem} is assembling. For
+most of FETCH that word is incomplete and the register file output is meaningless, but
+nothing uses it. In the last FETCH cycle \sig{mem\_done} is high and \sig{mem\_rdata} holds
+the whole instruction, so its rs1 field already addresses the right register. At the end of
+that cycle one clock edge loads both IR (from \sig{mem\_rdata}) and A (from the register
+file). Without the trick the core would first have to store the instruction in IR and then
+spend an extra RS1 cycle reading rs1 from \sig{ir[18:15]}: 133 cycles per ALU instruction
+instead of 132, with no saving in hardware except one multiplexer input.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \def\u{1.6}
+  % signal names
+  \foreach \n/\y in {clk/0,state/-0.8,mem\_done/-1.6,mem\_rdata/-2.4,rf\_raddr/-3.2,
+                     rf\_rdata/-4.0,ir/-4.8,A/-5.6,B/-6.4,{regs[rd]}/-7.2}
+    \node[anchor=east,font=\small\ttfamily] at (-0.2,\y) {\n};
+  \node[anchor=east,font=\small,align=right] at (-0.2,-8.6) {state without\\the trick};
+  % cycle numbers
+  \foreach \i/\t in {0/{0\,\dots\,127},1/128,2/129,3/130,4/131,5/{132 = 0}}
+    \node[font=\scriptsize,mute] at (\i*\u+0.8,0.55) {\t};
+  % clock
+  \foreach \i in {0,...,5} {
+    \pgfmathsetmacro{\x}{\i*\u}
+    \draw[thick] (\x,-0.25) -- (\x,0.25) -- (\x+0.8,0.25) -- (\x+0.8,-0.25) -- (\x+\u,-0.25);}
+  % clock edges of interest
+  \foreach \i/\k in {3/1,4/2,5/3} {
+    \draw[dashed,mute] (\i*\u,0.35) -- (\i*\u,-9.0);
+    \node[circle,draw,inner sep=1pt,font=\scriptsize\bfseries,fill=white] at (\i*\u,-7.8) {\k};}
+  % state
+  \busseg{0}{4.8}{-0.8}{FETCH (130 cycles)}
+  \busseg{4.8}{6.4}{-0.8}{RS2}
+  \busseg{6.4}{8.0}{-0.8}{EXEC}
+  \busseg{8.0}{9.6}{-0.8}{FETCH}
+  % mem_done
+  \draw[thick] (0,-1.85) -- (3.2,-1.85) -- (3.2,-1.35) -- (4.8,-1.35) -- (4.8,-1.85) -- (9.6,-1.85);
+  % mem_rdata
+  \busseg{0}{3.2}{-2.4}{\textcolor{mute}{incomplete}}
+  \busseg{3.2}{4.8}{-2.4}{\textcolor{accent}{\textbf{full word}}}
+  \busseg{4.8}{9.6}{-2.4}{\textcolor{mute}{not used}}
+  % rf_raddr
+  \busseg{0}{3.2}{-3.2}{\textcolor{mute}{from incomplete word}}
+  \busseg{3.2}{4.8}{-3.2}{\textcolor{accent}{\textbf{rs1}}}
+  \busseg{4.8}{6.4}{-3.2}{rs2}
+  \busseg{6.4}{9.6}{-3.2}{\textcolor{mute}{rs2 (not used)}}
+  % rf_rdata
+  \busseg{0}{3.2}{-4.0}{\textcolor{mute}{meaningless}}
+  \busseg{3.2}{4.8}{-4.0}{\textcolor{accent}{\textbf{x[rs1]}}}
+  \busseg{4.8}{6.4}{-4.0}{x[rs2]}
+  \busseg{6.4}{9.6}{-4.0}{\textcolor{mute}{not used}}
+  % ir, A, B, rd
+  \busseg{0}{4.8}{-4.8}{\textcolor{mute}{previous instruction}}
+  \busseg{4.8}{9.6}{-4.8}{new instruction}
+  \busseg{0}{4.8}{-5.6}{\textcolor{mute}{old}}
+  \busseg{4.8}{8.0}{-5.6}{\textcolor{accent}{\textbf{x[rs1]}}}
+  \busseg{8.0}{9.6}{-5.6}{\textcolor{mute}{}}
+  \busseg{0}{6.4}{-6.4}{\textcolor{mute}{old}}
+  \busseg{6.4}{8.0}{-6.4}{x[rs2]}
+  \busseg{8.0}{9.6}{-6.4}{\textcolor{mute}{}}
+  \busseg{0}{8.0}{-7.2}{\textcolor{mute}{old value}}
+  \busseg{8.0}{9.6}{-7.2}{result}
+  % without the trick
+  \busseg{0}{4.8}{-8.6}{FETCH (130 cycles)}
+  \busseg{4.8}{6.4}{-8.6}{\textcolor{breakoutred}{\textbf{RS1}}}
+  \busseg{6.4}{8.0}{-8.6}{RS2}
+  \busseg{8.0}{9.6}{-8.6}{EXEC}
+  \draw[->,thick,breakoutred] (9.7,-8.6) -- (10.2,-8.6) node[right,font=\scriptsize,align=left]{one cycle\\later};
+\end{tikzpicture}
+\caption{\label{fig:rs1timing}Reading rs1 during FETCH (one ALU instruction, cycle 0 = first
+FETCH cycle). Edge \textbf{1}: IR $\leftarrow$ \sig{mem\_rdata} and A $\leftarrow$ x[rs1]
+at the same time. Edge \textbf{2}: B $\leftarrow$ x[rs2]. Edge \textbf{3}: rd $\leftarrow$
+result, PC $\leftarrow$ PC+4, next FETCH starts. Bottom row: the same instruction with a
+separate RS1 state takes 133 cycles instead of 132.}
+\end{figure}
+
+
+\textbf{No reset.} The registers are not cleared at reset. Flip-flops without a reset
+input are smaller, and RISC-V leaves registers undefined after reset anyway. Start-up
+code must set every register it uses (the stack pointer first), and every test clears
+x1--x15 before it starts (Section~\ref{sec:compared}).
+
+\textbf{Register names.} Software usually uses the ABI names (Table~\ref{tab:abi}). They are
+aliases that only the assembler and compiler know; the roles are conventions that let
+separately compiled functions call each other. \sig{addi sp, sp, -16} and
+\sig{addi x2, x2, -16} are the same instruction.
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+Register & ABI name & Usual role \\
+\midrule
+x0 & \sig{zero} & always 0 \\
+x1 & \sig{ra} & return address (\sig{call}, \sig{ret}) \\
+x2 & \sig{sp} & stack pointer \\
+x3, x4 & \sig{gp}, \sig{tp} & global and thread pointer \\
+x5--x7 & \sig{t0}--\sig{t2} & temporaries \\
+x8, x9 & \sig{s0}, \sig{s1} & saved registers (\sig{s0} is also the frame pointer) \\
+x10--x15 & \sig{a0}--\sig{a5} & function arguments and return values \\
+\bottomrule
+\end{tabular}
+\caption{\label{tab:abi}RV32E register names (ilp32e ABI).}
+\end{table}
+
 \subsection{Control state machine}
 
 \begin{figure}[H]
@@ -650,7 +838,7 @@ I/O load or store & 133 & 4.4\,$\mu$s \\
 Byte / half / word load or store to SPI memory & 214 / 230 / 262 & 7.1 / 7.7 / 8.7\,$\mu$s \\
 \bottomrule
 \end{tabular}
-\caption{Cycle counts. About 98\,\% of an ALU instruction is the instruction fetch over SPI, which is why a faster (pipelined) core would not help.}
+\caption{\label{tab:cycles}Cycle counts. About 98\,\% of an ALU instruction is the instruction fetch over SPI, which is why a faster (pipelined) core would not help.}
 \end{table}
 
 %=====================================================================
@@ -941,6 +1129,310 @@ int main(void) {
 \end{lstlisting}
 
 %=====================================================================
+\section{Verification}\label{sec:verif}
+
+\subsection{Approach}
+The aim is a GDS that would work if it were fabricated, so the RTL is checked against
+an independent reference before hardening. Every test is a small RISC-V program. The
+testbench runs it twice: once on the chip RTL in the Icarus Verilog simulator, with
+models of the QSPI Pmod memories attached to the pins, and once on a Python
+instruction-set simulator (ISS) written from the RISC-V specification, not from the RTL.
+The two runs must agree on everything a program can observe.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  b/.style={draw,thick,rounded corners=2pt,fill=soft,align=center,font=\small,minimum height=9mm},
+  w/.style={->,thick}, >={Stealth[length=2mm]}]
+  \node[b,text width=36mm] (src) at (0,3.3) {Test program\\(directed or random)};
+  \node[b,text width=30mm] (asm) at (0,1.6) {\sig{rvasm.py}\\assembler};
+  % chip side
+  \node[draw,thick,rounded corners=3pt,minimum width=86mm,minimum height=36mm] (tb) at (5.3,-1.9) {};
+  \node[font=\small\bfseries,anchor=north west] at (tb.north west) {\sig{tb.v} in Icarus Verilog};
+  \node[b,fill=accent!10,text width=36mm,minimum height=24mm] (dut) at (2.6,-2.2) {{\scriptsize\sig{tt\_um\_leloc0609\_rv32}}\\RTL (or gate-level\\netlist)};
+  \node[b,text width=30mm,font=\scriptsize] (fl) at (7.6,-0.9) {flash model (CS0)\\read 0x03};
+  \node[b,text width=30mm,font=\scriptsize] (pa) at (7.6,-2.2) {PSRAM A model (CS1)};
+  \node[b,text width=30mm,font=\scriptsize] (pb) at (7.6,-3.5) {PSRAM B model (CS2)};
+  \draw[w,<->] (dut.east |- fl) -- node[above,font=\scriptsize]{SPI} (fl.west);
+  \draw[w,<->] (dut.east |- pa) -- (pa.west);
+  \draw[w,<->] (dut.east |- pb) -- (pb.west);
+  % iss side
+  \node[b,text width=36mm] (iss) at (12.4,1.6) {\sig{iss.py}\\reference model};
+  \node[b,fill=accent!25,text width=44mm] (cmp) at (12.4,-2.2) {\sig{test.py} (cocotb)\\compare chip with ISS\\$\rightarrow$ PASS / FAIL};
+  \draw[w] (src) -- (asm);
+  \fill (fl.north |- asm.east) circle (1.5pt);
+  \draw[w] (fl.north |- asm.east) -- node[pos=0.4,right,font=\scriptsize]{machine code} (fl.north);
+  \draw[w] (asm.east) -- (iss.west);
+  \draw[w] (iss) -- node[pos=0.2,left,font=\scriptsize,align=right]{registers, memory,\\cycles, UART, GPIO} (cmp);
+  \draw[w] (dut.south |- tb.south) -- ++(0,-0.6) -| node[pos=0.25,below,font=\scriptsize]{pins: SPI transfers and timing, \sig{uo\_out}, UART TX; memory contents} (cmp.south);
+\end{tikzpicture}
+\caption{Verification environment. The chip is connected to the memory models through its
+pins only, so the same testbench also runs on the gate-level netlist after hardening
+(\sig{make GATES=yes}).}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}lL@{}}
+\toprule
+Part & What it does \\
+\midrule
+\sig{test/tb.v} & Top level: the chip and three behavioural SPI memories (mode 0, 64\,KB each, cleared to 0 before every test). The models also count protocol errors: unknown command, a write to the flash, or a transfer that does not end on a byte boundary. \\
+\sig{test/rvasm.py} & Two-pass assembler for all RV32I instructions, pseudo-instructions (\sig{li}, \sig{la}, \sig{j}, \sig{mv}, \dots), labels and \sig{.word}. Removes the need for a GCC toolchain. Encodings checked against known values. \\
+\sig{test/iss.py} & Reference model: RV32E registers, the memory map and I/O registers, and the cycle cost of every instruction (Table~\ref{tab:cycles}). It predicts the exact clock cycle at which each SPI transfer starts and which chip select it uses, and it models the timer and the UART write stall. \\
+\sig{test/test.py} & cocotb tests: loads the program into the flash model, releases reset, waits until the bus stays idle (the core has halted on ECALL) and compares. \\
+\bottomrule
+\end{tabularx}
+\caption{Testbench files.}
+\end{table}
+
+\subsection{What is compared}\label{sec:compared}
+\begin{enumerate}[nosep]
+\item \textbf{Registers} x1--x14: each program ends by storing them to PSRAM B (address
+\sig{0x0200\_F000}; x15 is the pointer); some tests dump several times.
+\item \textbf{Memory}: every PSRAM byte the ISS wrote must match the model.
+\item \textbf{Cycle timing}: the clock cycle of every chip-select fall, and which chip
+select, must match the ISS exactly. This checks the cycle counts in Table~\ref{tab:cycles} for every
+instruction executed, not just the results.
+\item \textbf{Pins}: \sig{uo\_out} (GPIO outputs) and the bytes received from the UART TX pin.
+\item \textbf{Bus protocol}: zero errors counted by the memory models.
+\end{enumerate}
+Registers are undefined after reset (RISC-V leaves them so, and the register file has no
+reset), so every program first clears x1--x15.
+
+\subsection{Writing a test}\label{sec:writetest}
+A test is a Python function that builds a string of RISC-V assembly and hands it to
+\sig{run\_program}. Because the program is text built by Python, loops can generate
+hundreds of instructions from a few lines. The ALU test, shortened:
+\begin{lstlisting}[language=Python]
+vals = [0, 1, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0x12345678, ...]
+for a in vals:
+    for b in vals[::3] + [0x55AA33CC]:
+        body += f"li x1, {a:#x}\nli x2, {b:#x}\n"
+        body += "add x3, x1, x2\nsub x4, x1, x2\nslt x8, x1, x2\n..."
+    body += dump(slot)          # store x1..x14 to PSRAM
+await run_program(dut, prog(body, slot), name="alu")
+\end{lstlisting}
+
+\begin{sloppypar}
+\textbf{Choosing values.} Directed tests use the values where bugs usually hide:
+\sig{0x7FFFFFFF} and \sig{0x80000000} (signed overflow; SLT and SLTU disagree),
+\sig{0xFFFFFFFF} ($-1$ signed, the largest unsigned), $-2048$ and \sig{0x7FF} (the
+12-bit immediate limits), shift amounts 0, 1 and 31, every byte offset for loads and
+stores, and branches both taken and not taken.
+\end{sloppypar}
+
+\textbf{Getting results out.} The chip has no debug port, so a test can only see what the
+program puts on the pins. \sig{dump(slot)} appends a store of x1--x14 to a signature
+area in PSRAM B (\sig{0x0200\_F000} $+$ 64$\times$slot), and \sig{prog()} ends the program
+with ECALL, which halts the core. After the run the testbench reads the PSRAM model's
+memory array.
+
+\textbf{Random programs.} \sig{random\_program(seed, n)} picks instruction kinds with
+weights (ALU most often), random registers and immediates, and random offsets. Branch and
+jump targets are always ahead of the instruction, so every program ends. A fixed seed
+makes each random test repeat exactly. These programs try combinations nobody would write
+by hand, such as a load right after a store to nearby bytes, or a shift by an amount
+just computed.
+
+\textbf{What \sig{run\_program} does.}
+\begin{enumerate}[nosep]
+\item Prepends \sig{mv xN, x0} for x1--x15, because registers are undefined after reset.
+\item Assembles the program with \sig{rvasm.py} into a byte image.
+\item Runs the image on the ISS to get the expected results.
+\item Starts the clock, holds reset, clears the memory models, loads the image into the
+flash model (and any PSRAM data), releases reset and waits until the bus has been idle
+for 2\,000 cycles, which means the core has halted.
+\item Compares the results (Section~\ref{sec:compared}). On a
+cycle mismatch it names the first wrong SPI transfer and the pc of the instruction
+that issued it.
+\end{enumerate}
+
+\subsection{The assembler, and why no GCC is needed}
+\begin{sloppypar}
+The CPU only ever sees 32-bit instruction words. Something must turn
+\sig{add x3, x1, x2} into \sig{0x002081B3}. A RISC-V GCC toolchain can do that, but so
+can a 280-line Python script, because RV32I has only six instruction formats, each a
+fixed layout of bit fields (Table~\ref{tab:enc}).
+\end{sloppypar}
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{@{}cccccc@{}}
+\toprule
+funct7 & rs2 & rs1 & funct3 & rd & opcode \\
+\midrule
+\sig{0000000} & \sig{00010} & \sig{00001} & \sig{000} & \sig{00011} & \sig{0110011} \\
+\bottomrule
+\end{tabular}
+\caption{\label{tab:enc}Encoding of \sig{add x3, x1, x2} (R-type) $=$ \sig{0x002081B3}.}
+\end{table}
+\sig{rvasm.py} makes two passes. The first walks the program and records the address of
+every label. The second packs the bit fields and fills in branch and jump offsets as
+\emph{label address $-$ pc}. It also expands pseudo-instructions (\sig{li} and \sig{la}
+become LUI + ADDI, \sig{call} becomes AUIPC + JALR, plus \sig{j}, \sig{ret}, \sig{mv},
+\sig{beqz}, \dots), understands ABI register names (\sig{sp}, \sig{a0}, \dots), the
+directives \sig{.org}, \sig{.word} and \sig{.align}, and \sig{\%hi}/\sig{\%lo} and
+label arithmetic. Its output was checked against 12 known encodings.
+
+Writing our own assembler instead of using GCC has three advantages:
+\begin{itemize}[nosep]
+\item \textbf{Nothing to install.} A RISC-V GCC is a large download or a long build. The
+testbench needs only Python, cocotb and Icarus Verilog, on a laptop and in GitHub CI.
+\item \textbf{Exact control.} The tests check timing to the clock cycle, so they must know
+every instruction that runs. A C compiler chooses its own instructions and adds start-up
+code; hand-written assembly runs exactly what is written.
+\item \textbf{Generated programs.} Python writes the assembly directly: loops in the
+directed tests, and the random generator.
+\end{itemize}
+The price is that the tests cannot run C. Real firmware, for example a UART demo written
+in C, will need \sig{riscv64-unknown-elf-gcc -march=rv32e -mabi=ilp32e} with a linker
+script and start-up code. The tests in this section do not need it.
+
+\subsection{How the reference model works}
+\sig{iss.py} is an instruction-set simulator: a Python class that executes RISC-V
+programs one instruction at a time. It was written from the RISC-V specification and
+from this document (Table~\ref{tab:cycles} and the memory map), without reading the RTL. The two are
+independent, so a misreading of the specification only passes if the same mistake was
+made twice.
+
+\textbf{State.} 16 registers (x0 always reads 0; register numbers use their low 4 bits, as
+in the RTL), the pc, three memories (flash, PSRAM A, PSRAM B) held as Python dictionaries
+from address to byte, the I/O registers (GPIO, UART divider and busy time, timer) and a
+cycle counter.
+
+\textbf{One instruction (\sig{step()}).}
+\begin{enumerate}[nosep]
+\item \emph{Fetch}: read four bytes at the pc and log an SPI transfer starting at cycle
+$c+1$ (chip select falls one cycle after FETCH begins).
+\item \emph{Decode}: cut out opcode, rd, rs1, rs2, funct3, funct7 and build the five
+immediate types (I, S, B, U, J) with sign extension.
+\item \emph{Execute}: a plain \sig{if op == \dots} chain. A branch, for example, computes
+the condition (signed or unsigned) and, if true, sets the next pc to pc $+$ imm\_B.
+\item \emph{Memory}: an address with bit 31 set goes to the I/O registers; otherwise
+bits 25:24 select the chip, and the access is logged as an SPI transfer with its start
+cycle and byte count. Writes to the flash are dropped.
+\item \emph{Cycles}: add this instruction's cost to the counter.
+\end{enumerate}
+
+\textbf{Cycle model.} The ISS does not simulate clock edges. It adds each instruction's
+cost from the formulas behind Table~\ref{tab:cycles}, summarised in Table~\ref{tab:isscyc}.
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{@{}lr@{}}
+\toprule
+Part & Clock cycles \\
+\midrule
+FETCH $+$ RS2 $+$ EXEC (every instruction) & 132 \\
+Taken branch & $+1$ \\
+Shift by $k$ & $+(k+1)$ \\
+I/O register access & $+1$ \\
+SPI load or store of $n$ bytes & $+(66+16n)$ \\
+Store to flash (ignored) & $+1$ \\
+UART write while the transmitter is busy & wait until it is free \\
+\bottomrule
+\end{tabular}
+\caption{\label{tab:isscyc}Cycle costs used by the ISS.}
+\end{table}
+With these costs the ISS knows the exact cycle at which every chip select should fall. The
+testbench records when the chip's chip-select pins actually fall, and the two lists must
+be equal. The timer is modelled the same way: it reads as the cycle count since reset,
+and a write at cycle $c$ sets the value seen from cycle $c+1$. This is how the planted
+bug that made a taken branch one cycle slower was found, although every register and
+memory value was still correct.
+
+\textbf{Limits.} The ISS returns 0 for the UART receive register. Bytes arriving on a
+serial line depend on when the testbench sends them, not on the program, so
+\sig{uart\_rx} checks them directly instead.
+
+The assembler and the ISS together make every test self-checking: nobody has to write
+down the expected value of each register. The model works it out, and any difference
+from the chip points to a bug in one of the two.
+
+\subsection{Test plan and results}
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}lLr@{}}
+\toprule
+Test & Covers & Result \\
+\midrule
+\sig{reset\_releases\_bus} & \sig{uio} pins are inputs during reset, SPI outputs after; WP\#/HOLD\# high; reset during a transfer restarts the program from address 0 & pass \\
+\sig{alu} & ADD SUB XOR OR AND SLT SLTU and the immediate forms on 8$\times$4 operand pairs (0, 1, $2^{31}-1$, $2^{31}$, $-1$, \dots): overflow, signed and unsigned compares & pass \\
+\sig{lui\_auipc} & LUI and AUIPC with zero, negative and top-bit immediates & pass \\
+\sig{jumps} & JAL forward and backward, JALR with an odd target (bit 0 cleared), call/return, JALR with rd = rs1 & pass \\
+\sig{branches} & All six branches, taken and not taken, on equal, signed and unsigned edge values; a backward loop & pass \\
+\sig{shifts} & SLLI SRLI SRAI by 0, 1, 31; SLL SRL SRA with amount 33 (uses the low 5 bits) & pass \\
+\sig{loads\_stores} & All sizes; sign and zero extension; misaligned word and half accesses; negative offsets; both PSRAMs; flash data read; a write to the flash is ignored; \sig{sel} = 3 maps to PSRAM B; load into x0 & pass \\
+\sig{registers} & All 15 registers hold distinct values; writes to x0 are discarded & pass \\
+\sig{fence\_unknown\_halt} & FENCE and unknown opcodes are NOPs; EBREAK halts and nothing after it runs & pass \\
+\sig{io} & GPIO out/in, byte read of an I/O register, register aliasing, TIMER (cycle exact: two reads 133 apart, write then read), UART\_DIV reset value 260 and write, UART\_STATUS busy bit & pass \\
+\sig{uart\_tx} & Ten back-to-back UART writes: the core stalls while TX is busy (stall length checked by the cycle comparison), bytes decoded from the pin & pass \\
+\sig{uart\_tx\_default\_baud} & Two bytes at the reset divider (260 clocks per bit) & pass \\
+\sig{uart\_rx} & Two bytes sent into \sig{ui\_in[3]}, polled with RX\_VALID, echoed to GPIO; RX\_VALID clears on read (checked by the testbench directly, not by the ISS) & pass \\
+\sig{random\_1}--\sig{4} & 300 random instructions each (below) & pass \\
+\sig{random\_long} & 2\,000 random instructions & pass \\
+\bottomrule
+\end{tabularx}
+\caption{Tests. 18 tests, about 5\,000 ISS-checked instructions and 0.86 million clock
+cycles, run in about 11 seconds.}
+\end{table}
+
+\textbf{Random tests.} The generator mixes register and immediate ALU operations, shifts,
+LUI/AUIPC, loads and stores of every size at random (also misaligned) offsets around a
+pointer into each PSRAM, forward branches and jumps (JAL, and AUIPC + JALR with an odd
+offset), I/O reads including the timer, GPIO writes, flash reads and ignored flash writes.
+x1--x13 start with random values and both PSRAM windows with random bytes. Branches and
+jumps only go forward, so every program ends.
+
+\textbf{Do the tests find bugs?} No RTL bugs were found. To check that the tests are strong
+enough, typical bugs were planted in a copy of the RTL, one at a time (mutation testing).
+Every real bug was caught (Table~\ref{tab:mut}).
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}lL@{}}
+\toprule
+Planted bug & Caught by \\
+\midrule
+SRA shifts in zeros (acts as SRL) & shifts, 4 random tests \\
+SLT ignores the sign correction & alu, branches, 2 random tests \\
+No sign extension on LB/LH & loads\_stores, all random tests \\
+BLTU condition inverted & branches, all random tests \\
+JALR keeps bit 0 of the target & jumps, all random tests \\
+rs1 read from the wrong instruction field during FETCH & all 18 tests \\
+Half-word bytes swapped in \sig{spi\_mem} & loads\_stores, all random tests \\
+No UART write stall & uart\_tx, uart\_tx\_default\_baud \\
+Timer read one higher & io, random\_1 \\
+Flash writes sent on the bus & loads\_stores, all random tests (protocol error) \\
+Taken branch 2 cycles slower, results still right & jumps, branches (cycle comparison only) \\
+\bottomrule
+\end{tabularx}
+\caption{Mutation check.\label{tab:mut} A twelfth mutant, letting the register file write x0, changed
+nothing: x0 has no storage and always reads 0.}
+\end{table}
+
+\subsection{Not covered yet}
+\begin{itemize}[nosep]
+\item Gate-level simulation: same tests on the hardened netlist, after the first LibreLane run.
+\item Real I/O timing: the memory models answer with zero delay; the pad and board delays
+are checked by STA, not by simulation.
+\item UART receive corner cases: framing errors, overrun (a new byte overwrites an unread
+one), and baud-rate tolerance.
+\item Register numbers x16--x31 (reserved in RV32E; the core aliases them to x0--x15),
+and instruction fetch from I/O addresses.
+\end{itemize}
+
+\subsection{How to run}
+\begin{lstlisting}[language=bash]
+python3.12 -m venv .venv && .venv/bin/pip install -r test/requirements.txt
+cd test && PATH=../.venv/bin:$PATH make -B     # RTL; GATES=yes for the netlist
+\end{lstlisting}
+Waveforms are written to \sig{test/tb.fst} (GTKWave or Surfer).
+
+%=====================================================================
 \section{Implementation flow}
 
 \begin{figure}[H]
@@ -972,7 +1464,7 @@ int main(void) {
 \toprule
 Stage & Tool & Notes \\
 \midrule
-Simulation & Icarus Verilog, cocotb 2.1 & Testbench with SPI flash/PSRAM models; Python assembler and reference ISS \\
+Simulation & Icarus Verilog, cocotb 2.1 & Testbench with SPI flash/PSRAM models; Python assembler and reference ISS; 18 tests pass (Section~\ref{sec:verif}) \\
 Lint & Verilator & \texttt{--lint-only -Wall}, currently clean \\
 Synthesis & Yosys & Maps RTL to \sig{sky130\_fd\_sc\_hd} cells \\
 Place \& route, CTS & OpenROAD & Floorplan fixed by tile count; 60\,\% placement density \\
@@ -1002,12 +1494,12 @@ SKY130 area comes from the first LibreLane run and decides between 2$\times$2 an
 \item \textbf{Pmod pinout}: checked against the Tiny Tapeout pinout spec and the Pmod README. Matters only on real hardware.
 \item \textbf{In-circuit programming hand-over}: the board must release the bus before releasing reset. Matters only on real hardware.
 \item \textbf{No interrupts or traps}: SYSTEM instructions halt; acceptable for this experiment.
-\item \textbf{Verification}: the aim is a GDS that would work if it were fabricated; random ISS-compared tests are the main safety net.
+\item \textbf{Verification}: the aim is a GDS that would work if it were fabricated. RTL tests pass and catch every planted bug; gate-level simulation and UART receive corner cases are still open (Section~\ref{sec:verif}).
 \end{itemize}
 
 \subsection{Next steps}
 \begin{enumerate}
-\item Verification environment and tests (on hold by choice until the architecture review is done).
+\item \emph{Done:} verification environment and RTL tests (18 pass, Section~\ref{sec:verif}).
 \item First LibreLane hardening run: area, timing, tile count.
 \item Datasheet (\sig{docs/info.md}), gate-level simulation, and the Tiny Tapeout precheck run locally and in GitHub CI.
 \item Clean GDS with DRC, LVS and timing passing: \textbf{end of project}. No shuttle submission.
@@ -1027,6 +1519,8 @@ File & Contents \\
 \sig{src/spi\_mem.v} & SPI master for flash and PSRAM \\
 \sig{src/uart.v} & 8N1 UART transmitter and receiver \\
 \sig{src/config.json} & LibreLane settings \\
+\sig{test/tb.v}, \sig{test/test.py} & Testbench top with SPI memory models; cocotb tests \\
+\sig{test/rvasm.py}, \sig{test/iss.py} & RV32 assembler; reference instruction-set simulator \\
 \sig{info.yaml}, \sig{docs/info.md} & Tiny Tapeout metadata and datasheet \\
 \sig{explainer/index.html} & Interactive instruction stepper \\
 \sig{design\_doc/rv32e\_chip.tex} & This document \\
@@ -1162,6 +1656,8 @@ GL & Gate-Level: simulation of the synthesised netlist instead of the RTL. \\
 Lint & Static checks for suspicious code (Verilator \texttt{--lint-only}). \\
 ISS & Instruction-Set Simulator: a reference model of the CPU in software, used to check the RTL. \\
 cocotb & COroutine-based COsimulation TestBench: Python testbenches for Verilog simulators. \\
+GCC & GNU Compiler Collection: the usual C compiler and assembler; the RISC-V version is \sig{riscv64-unknown-elf-gcc}. Not needed for the tests. \\
+ABI & Application Binary Interface: calling rules, including register names such as \sig{sp} (x2) and \sig{a0} (x10). \\
 CI & Continuous Integration: GitHub Actions that build and test on every push. \\
 Hardening & Running the full flow to turn RTL into a finished GDS block. \\
 Precheck & Tiny Tapeout's checks that a submission is valid before it goes on the shuttle. \\
