@@ -1,0 +1,5 @@
+#!/bin/sh
+# Stand-in for YoWASP's WebAssembly Yosys, used only by tt_tool.py's port check
+# when hardening locally (flow/harden.sh). YoWASP opens every directory in /,
+# and on macOS opening /home (the automounter) hangs, so use the native Yosys.
+exec yosys "$@"

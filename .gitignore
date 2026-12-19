@@ -23,3 +23,7 @@ dft/out/
 parser.out
 parsetab.py
 synth/history/*.jsonl
+tt/
+.venv-harden/
+.venv-precheck/
+__pycache__/

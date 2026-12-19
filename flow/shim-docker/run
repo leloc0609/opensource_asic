@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Run one tool (magic, klayout) inside the LibreLane image, at the same path
+# as on the Mac: $HOME and the macOS temp folders are mounted at their own
+# paths, so file names passed on the command line work unchanged.
+# Used by flow/check.sh for the Tiny Tapeout precheck, whose Python part runs
+# natively (gdstk has no Linux arm64 build) but whose magic and KLayout DRC
+# need the Linux tools. Symlink a tool name to this file.
+tool="$(basename "$0")"
+img="${LIBRELANE_IMAGE:-ghcr.io/librelane/librelane:3.0.17}"
+exec docker run --rm -i \
+  -v "$HOME:$HOME" \
+  -v /private/var/folders:/private/var/folders -v /private/var/folders:/var/folders \
+  -v /private/tmp:/private/tmp -v /private/tmp:/tmp \
+  -e PDK_ROOT -e PDK \
+  -w "$PWD" "$img" "$tool" "$@"
