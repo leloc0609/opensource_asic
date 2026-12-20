@@ -53,7 +53,7 @@
 \title{\textbf{RV32E Microcontroller for Tiny Tapeout}\\[4pt]
        \large Design document --- \texttt{tt\_um\_leloc0609\_rv32}}
 \author{Le Loc}
-\date{Revision 0.21 --- 19 December 2026}
+\date{Revision 0.22 --- 20 December 2026}
 
 \begin{document}
 \maketitle
@@ -1028,6 +1028,251 @@ half-word store simply stops after byte 0 or byte 1 (40 or 48 bits).}
 Timing at 30\,MHz: SCK = 15\,MHz (below the 33\,MHz output-pad and PSRAM read limits);
 the MISO round trip (output pad, memory clock-to-output, input pad) has one clock
 period, 33\,ns.
+
+\subsection{The bus between the core and \texttt{spi\_mem}}\label{sec:corebus}
+The core has one memory bus, and \sig{rv32\_soc.v} wires it straight into \sig{spi\_mem}
+(Figure~\ref{fig:corebus}). There is no arbiter and no cache: every instruction fetch and
+every load or store to memory is one request on this bus. Two pieces of glue logic sit in
+between. Address bit 31 (\sig{io\_sel}) keeps I/O accesses away from SPI by gating
+\sig{req}, and it picks whether \sig{mem\_done} and \sig{mem\_rdata} come from
+\sig{spi\_mem} or from the I/O block. Address bits [25:24] become the chip select.
+
+\begin{figure}[H]
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[x=1cm,y=1cm,>={Stealth[length=1.8mm]},
+  blk/.style={draw,thick,fill=soft,rounded corners=2pt},
+  ctl/.style={->,thick,accent},
+  dat/.style={->,thick},
+  lab/.style={font=\scriptsize\ttfamily},
+  w/.style={font=\tiny,mute}]
+  % blocks
+  \draw[blk] (0,0.7) rectangle (2.9,-7.2);
+  \node[font=\small\bfseries] at (1.45,0.35) {rv\_core};
+  \node[font=\tiny,align=left,anchor=north west,mute] at (0.0,-7.3) {in rv\_core: mem\_req = FETCH $|$ MEM;\enspace mem\_addr = FETCH ? pc : a;\enspace mem\_size = FETCH ? word : funct3};
+  \draw[blk] (9.2,0.7) rectangle (12.6,-7.2);
+  \node[font=\small\bfseries] at (10.9,0.35) {spi\_mem};
+  \node[font=\tiny,align=center,mute] at (10.9,-6.75) {one 32-bit shift register\\SCK = clk/2};
+  \foreach \n/\y in {mem\_req/-0.7,mem\_we/-1.4,mem\_size/-2.1,mem\_addr/-3.0,mem\_wdata/-4.0,mem\_done/-4.9,mem\_rdata/-5.6}
+    \node[lab,anchor=east] at (2.85,\y) {\n};
+  \foreach \n/\y in {req/-0.7,we/-1.4,size/-2.1,sel/-2.75,addr/-3.3,wdata/-4.0,done/-4.9,rdata/-5.6}
+    \node[lab,anchor=west] at (9.25,\y) {\n};
+  % AND gate on req
+  \node[draw,thick,fill=white,font=\scriptsize,minimum width=11mm,minimum height=6mm] (and) at (6.8,-0.7) {AND};
+  \draw[ctl] (2.9,-0.7) -- (and.west);
+  \draw[ctl] (and.east) -- (9.2,-0.7);
+  % we, size
+  \draw[ctl] (2.9,-1.4) -- node[w,above,pos=0.88]{1 bit} (9.2,-1.4);
+  \draw[ctl] (2.9,-2.1) -- node[w,above,pos=0.88]{[1:0]} (9.2,-2.1);
+  % mem_addr: io_sel tap, then sel/addr split
+  \draw[thick,accent] (2.9,-3.0) -- (4.4,-3.0);
+  \fill (3.5,-3.0) circle (1.6pt);
+  \fill (4.4,-3.0) circle (1.6pt);
+  \draw[ctl] (4.4,-3.0) |- (9.2,-2.75); \node[w,above] at (7.6,-2.75) {mem\_addr[25:24]};
+  \draw[ctl] (4.4,-3.0) |- (9.2,-3.3);  \node[w,below] at (7.6,-3.3) {mem\_addr[23:0]};
+  % io_sel up to the AND (inverted input) and down to the muxes
+  \draw[thick] (3.5,-3.0) -- (3.5,0.0) -- (6.8,0.0);
+  \draw[thick,->] (6.8,0.0) -- (and.north);
+  \node[w,anchor=south west] at (3.6,0.0) {io\_sel = mem\_addr[31], inverted};
+  \draw[thick] (3.5,-3.0) -- (3.5,-6.45) -- (5.75,-6.45);
+  \draw[thick,->] (5.75,-6.45) -- (5.75,-6.08);
+  \node[w,above] at (4.6,-6.45) {io\_sel};
+  % wdata
+  \draw[dat] (2.9,-4.0) -- node[w,above,pos=0.6]{[31:0]} (9.2,-4.0);
+  % return muxes (inputs on the wide right side)
+  \draw[thick,fill=white] (6.0,-4.55) -- (6.0,-5.25) -- (5.5,-5.1) -- (5.5,-4.7) -- cycle;
+  \draw[thick,fill=white] (6.0,-5.25) -- (6.0,-5.95) -- (5.5,-5.8) -- (5.5,-5.4) -- cycle;
+  \node[w] at (5.75,-4.35) {muxes on io\_sel};
+  \draw[ctl] (9.2,-4.9) -- (6.0,-4.9);
+  \draw[dat] (9.2,-5.6) -- (6.0,-5.6);
+  \node[w,above] at (7.6,-5.6) {valid when done = 1};
+  \draw[ctl] (5.5,-4.9) -- (2.9,-4.9);
+  \draw[dat] (5.5,-5.6) -- (2.9,-5.6);
+  % I/O block feeds the other mux inputs
+  \draw[blk] (6.5,-6.25) rectangle (9.0,-6.95);
+  \node[font=\tiny,align=center] at (7.75,-6.6) {I/O block\\GPIO, UART, timer};
+  \draw[thick] (6.5,-6.6) -- (6.25,-6.6) -- (6.25,-5.1);
+  \draw[thick,->] (6.25,-5.1) -- (6.0,-5.1);
+  \draw[thick,->] (6.25,-5.8) -- (6.0,-5.8);
+  \fill (6.25,-5.8) circle (1.2pt);
+  % pins
+  \foreach \n/\y in {spi\_cs\_n[2:0]/-1.4,spi\_sck/-2.4,spi\_mosi/-3.4,spi\_miso/-4.4}
+    \node[lab,anchor=east] at (12.55,\y) {\n};
+  \draw[thick,->] (12.6,-1.4) -- (13.7,-1.4);
+  \draw[thick,->] (12.6,-2.4) -- (13.7,-2.4);
+  \draw[thick,->] (12.6,-3.4) -- (13.7,-3.4);
+  \draw[thick,<-] (12.6,-4.4) -- (13.7,-4.4);
+  \node[w,above] at (13.15,-1.4) {uio[7,6,0]};
+  \node[w,above] at (13.15,-2.4) {uio[3]};
+  \node[w,above] at (13.15,-3.4) {uio[1]};
+  \node[w,above] at (13.15,-4.4) {uio[2]};
+  \draw[blk,fill=pmodgreen!12] (13.7,-0.9) rectangle (16.0,-4.9);
+  \node[font=\scriptsize,align=center] at (14.85,-2.9) {\textbf{QSPI Pmod}\\[2pt]CS0: flash\\CS1: PSRAM A\\CS2: PSRAM B};
+  % legend
+  \draw[ctl] (13.7,-5.9) -- (14.3,-5.9); \node[font=\tiny,anchor=west] at (14.35,-5.9) {controls spi\_mem};
+  \draw[dat] (13.7,-6.25) -- (14.3,-6.25); \node[font=\tiny,anchor=west] at (14.35,-6.25) {data};
+\end{tikzpicture}
+}
+\caption{\label{fig:corebus}Bus between \sig{rv\_core} and \sig{spi\_mem}. Red: the
+signals that control \sig{spi\_mem}; black: data. The core drives \sig{mem\_addr} with
+\sig{pc} during FETCH and with register \sig{a} (the computed load/store address)
+otherwise.}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}llL@{}}
+\toprule
+\sig{spi\_mem} port & Driven by & Role \\
+\midrule
+\sig{req} & \sig{mem\_req \& !io\_sel} & \textbf{Starts} a transaction. \sig{mem\_req} is high in the FETCH and MEM states; held high until \sig{done} \\
+\sig{we} & \sig{mem\_we} & Read (0, command \texttt{0x03}) or write (1, command \texttt{0x02}); 0 for every fetch \\
+\sig{size} & \sig{mem\_size} & 1, 2 or 4 data bytes: frame length 40, 48 or 64 bits; 4 bytes for every fetch \\
+\sig{sel} & \sig{mem\_addr[25:24]} & Which chip: 0 flash (CS0), 1 PSRAM A (CS1), 2 PSRAM B (CS2) \\
+\sig{addr} & \sig{mem\_addr[23:0]} & Address sent after the command \\
+\sig{wdata} & \sig{mem\_wdata} & Store data (register \sig{b}); unused on reads \\
+\sig{done} & \sig{spi\_mem} & \textbf{Ends} the transaction: high for exactly one clock \\
+\sig{rdata} & \sig{spi\_mem} & Read data, little-endian and right-aligned; valid only while \sig{done} is high \\
+\bottomrule
+\end{tabularx}
+\caption{\label{tab:corebus}The core-to-\sig{spi\_mem} handshake. The core holds
+\sig{req}, \sig{we}, \sig{size}, \sig{sel}, \sig{addr} and \sig{wdata} stable from the
+clock it raises \sig{req} until it sees \sig{done}.}
+\end{table}
+
+Figure~\ref{fig:fetchwave} follows one instruction fetch clock by clock, as simulated by
+\sig{test/demo.py}: the first fetch of \sig{add x1, x1, x2} at address \texttt{0x54}.
+
+\begin{figure}[H]
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[x=1cm,y=1cm]
+\node[anchor=east,font=\scriptsize] at (-0.15,0.00) {\texttt{clk}};
+\node[anchor=east,font=\scriptsize] at (-0.15,-0.72) {core \texttt{state}};
+\node[anchor=east,font=\scriptsize] at (-0.15,-1.44) {\texttt{mem\_req}};
+\node[anchor=east,font=\scriptsize] at (-0.15,-2.16) {\texttt{mem\_addr}};
+\node[anchor=east,font=\scriptsize] at (-0.15,-2.88) {\texttt{CS0 (cs0\_n)}};
+\node[anchor=east,font=\scriptsize] at (-0.15,-3.60) {\texttt{SCK}};
+\node[anchor=east,font=\scriptsize] at (-0.15,-4.32) {\texttt{MOSI}};
+\node[anchor=east,font=\scriptsize] at (-0.15,-5.04) {\texttt{MISO}};
+\node[anchor=east,font=\scriptsize] at (-0.15,-5.76) {\texttt{mem\_done}};
+\node[anchor=east,font=\scriptsize] at (-0.15,-6.48) {\texttt{mem\_rdata}};
+\node[anchor=east,font=\scriptsize] at (-0.15,-7.20) {\texttt{ir}};
+\draw[thick] (0.000,0.220) -- (0.310,0.220) -- (0.310,-0.220) -- (0.620,-0.220);
+\draw[thick] (0.620,0.220) -- (0.930,0.220) -- (0.930,-0.220) -- (1.240,-0.220);
+\draw[thick] (1.240,0.220) -- (1.550,0.220) -- (1.550,-0.220) -- (1.860,-0.220);
+\draw[thick] (1.860,0.220) -- (2.170,0.220) -- (2.170,-0.220) -- (2.480,-0.220);
+\draw[thick] (2.480,0.220) -- (2.790,0.220) -- (2.790,-0.220) -- (3.100,-0.220);
+\draw[thick] (3.100,0.220) -- (3.410,0.220) -- (3.410,-0.220) -- (3.720,-0.220);
+\draw[thick] (3.720,0.220) -- (4.030,0.220) -- (4.030,-0.220) -- (4.340,-0.220);
+\draw[thick] (4.340,0.220) -- (4.650,0.220) -- (4.650,-0.220) -- (4.960,-0.220);
+\draw[thick] (5.850,0.220) -- (6.160,0.220) -- (6.160,-0.220) -- (6.470,-0.220);
+\draw[thick] (6.470,0.220) -- (6.780,0.220) -- (6.780,-0.220) -- (7.090,-0.220);
+\draw[thick] (7.090,0.220) -- (7.400,0.220) -- (7.400,-0.220) -- (7.710,-0.220);
+\draw[thick] (7.710,0.220) -- (8.020,0.220) -- (8.020,-0.220) -- (8.330,-0.220);
+\draw[thick] (8.330,0.220) -- (8.640,0.220) -- (8.640,-0.220) -- (8.950,-0.220);
+\draw[thick] (8.950,0.220) -- (9.260,0.220) -- (9.260,-0.220) -- (9.570,-0.220);
+\draw[thick] (9.570,0.220) -- (9.880,0.220) -- (9.880,-0.220) -- (10.190,-0.220);
+\draw[thick] (10.190,0.220) -- (10.500,0.220) -- (10.500,-0.220) -- (10.810,-0.220);
+\fill[white] (5.010,-0.300) rectangle (5.800,0.300);
+\draw[mute] (5.080,-0.300) -- (5.200,0.300); \draw[mute] (5.610,-0.300) -- (5.730,0.300);
+\fill[white] (5.010,-1.020) rectangle (5.800,-0.420);
+\draw[mute] (5.080,-1.020) -- (5.200,-0.420); \draw[mute] (5.610,-1.020) -- (5.730,-0.420);
+\fill[white] (5.010,-1.740) rectangle (5.800,-1.140);
+\draw[mute] (5.080,-1.740) -- (5.200,-1.140); \draw[mute] (5.610,-1.740) -- (5.730,-1.140);
+\fill[white] (5.010,-2.460) rectangle (5.800,-1.860);
+\draw[mute] (5.080,-2.460) -- (5.200,-1.860); \draw[mute] (5.610,-2.460) -- (5.730,-1.860);
+\fill[white] (5.010,-3.180) rectangle (5.800,-2.580);
+\draw[mute] (5.080,-3.180) -- (5.200,-2.580); \draw[mute] (5.610,-3.180) -- (5.730,-2.580);
+\fill[white] (5.010,-3.900) rectangle (5.800,-3.300);
+\draw[mute] (5.080,-3.900) -- (5.200,-3.300); \draw[mute] (5.610,-3.900) -- (5.730,-3.300);
+\fill[white] (5.010,-4.620) rectangle (5.800,-4.020);
+\draw[mute] (5.080,-4.620) -- (5.200,-4.020); \draw[mute] (5.610,-4.620) -- (5.730,-4.020);
+\fill[white] (5.010,-5.340) rectangle (5.800,-4.740);
+\draw[mute] (5.080,-5.340) -- (5.200,-4.740); \draw[mute] (5.610,-5.340) -- (5.730,-4.740);
+\fill[white] (5.010,-6.060) rectangle (5.800,-5.460);
+\draw[mute] (5.080,-6.060) -- (5.200,-5.460); \draw[mute] (5.610,-6.060) -- (5.730,-5.460);
+\fill[white] (5.010,-6.780) rectangle (5.800,-6.180);
+\draw[mute] (5.080,-6.780) -- (5.200,-6.180); \draw[mute] (5.610,-6.780) -- (5.730,-6.180);
+\fill[white] (5.010,-7.500) rectangle (5.800,-6.900);
+\draw[mute] (5.080,-7.500) -- (5.200,-6.900); \draw[mute] (5.610,-7.500) -- (5.730,-6.900);
+\busseg{0.000}{4.960}{-0.720}{FETCH (0)}
+\busseg{5.850}{8.330}{-0.720}{FETCH}
+\busseg{8.330}{8.950}{-0.720}{\tiny RS2}
+\busseg{8.950}{9.570}{-0.720}{\tiny EX}
+\busseg{9.570}{10.810}{-0.720}{\tiny FETCH}
+\draw[thick] (0.000,-1.220) -- (4.960,-1.220);
+\draw[thick] (5.850,-1.220) -- (8.330,-1.220) -- (8.330,-1.660) -- (9.570,-1.660) -- (9.570,-1.220) -- (10.810,-1.220);
+\busseg{0.000}{4.960}{-2.160}{pc = 0x54}
+\busseg{5.850}{8.330}{-2.160}{pc = 0x54}
+\draw[thick,mute] (8.330,-2.160) -- (9.570,-2.160);
+\node[font=\tiny,mute,fill=white,inner sep=0.5pt] at (8.950,-2.160) {a};
+\busseg{9.570}{10.810}{-2.160}{0x58}
+\draw[thick] (0.000,-2.660) -- (0.620,-2.660) -- (0.620,-3.100) -- (4.960,-3.100);
+\draw[thick] (5.850,-3.100) -- (7.710,-3.100) -- (7.710,-2.660) -- (10.190,-2.660) -- (10.190,-3.100) -- (10.810,-3.100);
+\draw[thick] (0.000,-3.820) -- (1.240,-3.820) -- (1.240,-3.380) -- (1.860,-3.380) -- (1.860,-3.820) -- (2.480,-3.820) -- (2.480,-3.380) -- (3.100,-3.380) -- (3.100,-3.820) -- (3.720,-3.820) -- (3.720,-3.380) -- (4.340,-3.380) -- (4.340,-3.820) -- (4.960,-3.820);
+\draw[thick] (5.850,-3.380) -- (6.470,-3.380) -- (6.470,-3.820) -- (7.090,-3.820) -- (7.090,-3.380) -- (7.710,-3.380) -- (7.710,-3.820) -- (10.810,-3.820);
+\draw[thick,mute] (0.000,-4.320) -- (0.620,-4.320);
+\busseg{0.620}{4.960}{-4.320}{command 0x03, MSB first}
+\draw[thick,mute] (5.850,-4.320) -- (7.710,-4.320);
+\draw[thick,mute] (7.710,-4.320) -- (10.190,-4.320);
+\busseg{10.190}{10.810}{-4.320}{\tiny 0x03}
+\draw[thick,mute] (0.000,-5.040) -- (4.960,-5.040);
+\node[font=\tiny,mute,fill=white,inner sep=0.5pt] at (2.480,-5.040) {not driven yet};
+\busseg{5.850}{7.710}{-5.040}{byte 3}
+\draw[thick,mute] (7.710,-5.040) -- (10.810,-5.040);
+\draw[thick] (0.000,-5.980) -- (4.960,-5.980);
+\draw[thick,accent] (5.850,-5.980) -- (7.710,-5.980) -- (7.710,-5.540) -- (8.330,-5.540) -- (8.330,-5.980) -- (10.810,-5.980);
+\draw[thick,mute] (0.000,-6.480) -- (4.960,-6.480);
+\node[font=\tiny,mute,fill=white,inner sep=0.5pt] at (2.480,-6.480) {shift register filling: not valid};
+\draw[thick,mute] (5.850,-6.480) -- (7.710,-6.480);
+\node[font=\tiny,mute,fill=white,inner sep=0.5pt] at (6.780,-6.480) {not valid};
+\busseg{7.710}{8.330}{-6.480}{}
+\draw[thick,mute] (8.330,-6.480) -- (8.380,-6.480);
+\node[font=\tiny,accent,anchor=west,fill=white,inner sep=0.5pt] at (8.380,-6.480) {$\leftarrow$ \textbf{002080B3}, valid only here};
+\busseg{0.000}{4.960}{-7.200}{previous instruction (0x00510113)}
+\busseg{5.850}{8.330}{-7.200}{previous}
+\busseg{8.330}{10.810}{-7.200}{002080B3}
+\draw[<->,mute] (0.620,-7.850) -- (7.710,-7.850) node[midway,below,font=\scriptsize,text=black] {CS0 low: 64 SCK periods = 128 clocks (4.27\,\textmu s at 30\,MHz)};
+\draw[densely dotted,mute] (0.000,0.400) -- (0.000,-7.500);
+\node[font=\scriptsize\bfseries,accent] at (0.000,0.550) {A};
+\draw[densely dotted,mute] (0.620,0.400) -- (0.620,-7.500);
+\node[font=\scriptsize\bfseries,accent] at (0.620,0.550) {B};
+\draw[densely dotted,mute] (7.710,0.400) -- (7.710,-7.500);
+\node[font=\scriptsize\bfseries,accent] at (7.710,0.550) {C};
+\draw[densely dotted,mute] (8.330,0.400) -- (8.330,-7.500);
+\node[font=\scriptsize\bfseries,accent] at (8.330,0.550) {D};
+\draw[densely dotted,mute] (9.570,0.400) -- (9.570,-7.500);
+\node[font=\scriptsize\bfseries,accent] at (9.570,0.550) {E};
+\draw[densely dotted,mute] (10.190,0.400) -- (10.190,-7.500);
+\node[font=\scriptsize\bfseries,accent] at (10.190,0.550) {F};
+\end{tikzpicture}}
+\caption{\label{fig:fetchwave}One instruction fetch, clock by clock (from the demo
+simulation; most of the 128-clock SPI frame is cut out).
+\textbf{A}: the core enters FETCH and drives \sig{mem\_req} = 1, \sig{mem\_addr} =
+\sig{pc} = \texttt{0x54}, \sig{mem\_size} = word, \sig{mem\_we} = 0; bits [25:24] = 0
+select the flash.
+\textbf{B}: one clock later \sig{spi\_mem} has loaded its shift register with
+\texttt{\{0x03, addr\}} and pulls CS0 low; SCK starts toggling at clk/2 and the command
+goes out MSB first on MOSI, then the 24 address bits.
+After 32 bits the flash drives MISO with the instruction bytes, lowest address first.
+\textbf{C}: after the 64th SCK period \sig{spi\_mem} raises CS0 and \sig{mem\_done} for
+one clock; only in this clock is \sig{mem\_rdata} = \texttt{0x002080B3} valid.
+\textbf{D}: the core latches it into \sig{ir} (and, through the rs1 field of
+\sig{mem\_rdata}, reads x1 into \sig{a} in the same clock) and moves to RS2;
+\sig{mem\_req} falls.
+\textbf{E}: after EXEC, \sig{pc} = \texttt{0x58} and the next FETCH raises
+\sig{mem\_req} again.
+\textbf{F}: CS0 falls for the next fetch.
+From A to F: 133 clocks, of which the SPI frame is 128.}
+\end{figure}
+
+The same handshake serves every access. A load (\sig{lw}) is two of these
+transactions: the fetch from flash, then, in the MEM state, a read with \sig{sel} and
+\sig{addr} taken from the computed address (for PSRAM A, \sig{sel} = 1 and CS1 falls).
+A store sets \sig{we} = 1 and sends \sig{wdata} after the address; an access with bit 31
+set never reaches \sig{spi\_mem} and completes in one clock in the I/O block.
 
 %=====================================================================
 \section{Peripherals}
