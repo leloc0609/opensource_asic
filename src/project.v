@@ -1,5 +1,5 @@
 /*
- * Tiny Tapeout wrapper: RV32E core + SPI memory controller + peripherals.
+ * Tiny Tapeout wrapper: RV32E core + quad SPI memory controller + peripherals.
  *
  * Copyright (c) 2026 Le Loc
  * SPDX-License-Identifier: Apache-2.0
@@ -19,16 +19,20 @@
  *
  * Pins
  *   ui_in[3]  UART RX (TT demo board convention)   uo_out[4]  UART TX
- *   uio: QSPI Pmod in single-bit SPI mode
- *     uio[0] CS0 flash   uio[1] MOSI/SD0   uio[2] MISO/SD1 (in)   uio[3] SCK
- *     uio[4] SD2 (=1)    uio[5] SD3 (=1)   uio[6] CS1 RAM A       uio[7] CS2 RAM B
+ *   uio: QSPI Pmod in quad SPI mode (commands EBh read, 38h write; see spi_mem.v)
+ *     uio[0] CS0 flash   uio[1] SD0   uio[2] SD1   uio[3] SCK
+ *     uio[4] SD2         uio[5] SD3   uio[6] CS1 RAM A   uio[7] CS2 RAM B
+ *   SD0-SD3 are bidirectional: outputs while the chip sends command, address,
+ *   mode byte or write data; inputs during dummy cycles, read data and idle.
  *   While rst_n is low, all uio pins are inputs, so the demo board's
- *   microcontroller can program the flash / PSRAM in-circuit.
+ *   microcontroller can program the flash / PSRAM in-circuit. After reset the
+ *   chip sets the flash's Quad Enable bit (volatile) before the first fetch.
  *
  * Scan test (DFT)
  *   The logic is rv32_soc (src/rv32_soc.v); the chip is built from
- *   rv32_soc_scan (src/rv32_soc_scan.v), the same design with an 824-bit scan
- *   chain inserted by Fault (dft/run.sh). ui_in[7] high while rst_n is low
+ *   rv32_soc_scan (src/rv32_soc_scan.v), the same design with a scan chain
+ *   inserted by Fault (dft/run.sh). The reset register rst_n_q sits here,
+ *   outside the chain, so the reset stays inactive while the chain shifts. ui_in[7] high while rst_n is low
  *   enters test mode until the next reset: then ui_in[6] = shift enable,
  *   ui_in[5] = scan in, uo_out[7] = scan out, clocked by clk.
  *   Keep ui_in[7] low during reset for normal operation.
@@ -48,7 +52,8 @@ module tt_um_leloc0609_rv32 (
 );
 
   wire [7:0] uo;
-  wire       spi_sck, spi_mosi, bus_en;
+  wire       spi_sck, spi_sd_oe;
+  wire [3:0] spi_sd_out;
   wire [2:0] spi_cs_n;
 
   // Test mode: sampled from ui_in[7] while reset is held, kept until next reset.
@@ -56,16 +61,22 @@ module tt_um_leloc0609_rv32 (
   wire sout;
   always @(posedge clk) if (!rst_n) test_mode <= ui_in[7];
 
+  // Synchronous reset for the logic, registered once. Kept out of the scan
+  // chain: the tester holds rst_n high, so rst_n_q stays 1 during scan test
+  // and neither resets the logic nor toggles the SPI output enables.
+  reg rst_n_q;
+  always @(posedge clk) rst_n_q <= rst_n;
+
   rv32_soc_scan soc (
       .clk     (clk),
-      .rst_n   (rst_n),
+      .rst_n   (rst_n_q),
       .ui_in   (ui_in),
-      .spi_miso(uio_in[2]),
-      .uo      (uo),
-      .spi_sck (spi_sck),
-      .spi_mosi(spi_mosi),
-      .spi_cs_n(spi_cs_n),
-      .bus_en  (bus_en),
+      .spi_sd_in ({uio_in[5], uio_in[4], uio_in[2], uio_in[1]}),
+      .uo        (uo),
+      .spi_sck   (spi_sck),
+      .spi_sd_out(spi_sd_out),
+      .spi_sd_oe (spi_sd_oe),
+      .spi_cs_n  (spi_cs_n),
       .test    (test_mode),
       .shift   (test_mode & ui_in[6]),
       .sin     (ui_in[5]),
@@ -74,10 +85,13 @@ module tt_um_leloc0609_rv32 (
   );
 
   assign uo_out  = {test_mode ? sout : uo[7], uo[6:0]};
-  assign uio_out = {spi_cs_n[2], spi_cs_n[1], 1'b1, 1'b1, spi_sck, 1'b0, spi_mosi, spi_cs_n[0]};
-  // Release the SPI bus during reset so the board can program the flash.
-  assign uio_oe  = bus_en ? 8'b1111_1011 : 8'b0000_0000;
+  assign uio_out = {spi_cs_n[2], spi_cs_n[1], spi_sd_out[3], spi_sd_out[2],
+                    spi_sck, spi_sd_out[1], spi_sd_out[0], spi_cs_n[0]};
+  // Release the SPI bus during reset so the board can program the flash;
+  // SD0-SD3 follow the controller's drive enable.
+  wire oe = spi_sd_oe;
+  assign uio_oe  = rst_n_q ? {2'b11, oe, oe, 1'b1, oe, oe, 1'b1} : 8'b0000_0000;
 
-  wire _unused = &{ena, uio_in[7:3], uio_in[1:0], 1'b0};
+  wire _unused = &{ena, uio_in[7:6], uio_in[3], uio_in[0], 1'b0};
 
 endmodule

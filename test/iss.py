@@ -14,14 +14,20 @@ compare the two. It models what a program can observe on the pins:
     cycle at which each SPI transaction starts (chip select falls), measured
     from the first instruction fetch.
 
-Cycle model (cycle 0 = first cycle the core is in FETCH, CS0 falls at cycle 1):
-  FETCH 130, RS2 1, EXEC 1                         -> 132 for most instructions
+Cycle model (cycle 0 = first cycle the core is in FETCH; quad SPI, see
+src/spi_mem.v):
+  boot: the flash gets 50h (CS0 falls at cycle 1) and 31h 02h (cycle 19);
+        the first fetch starts at cycle 53, so the first FETCH is 52 longer
+  FETCH 58, RS2 1, EXEC 1                          -> 60 for most instructions
   taken branch +1, shift by k +(k+1), I/O access +1,
-  SPI access of n bytes +(2 + 2*(32 + 8n)), ignored flash write +1.
+  SPI read of n bytes +(2 + 2*(20 + 2n)), SPI write +(2 + 2*(14 + 2n)),
+  ignored flash write +1.
 The UART write stall is modelled from the transmitter's busy time (10*div).
 """
 
 MASK = 0xFFFFFFFF
+FETCH = 58                 # 2 + 2 * (20 + 2*4): quad read of 4 bytes
+BOOT = 52                  # (2 + 2*8) for 50h + (2 + 2*16) for 31h 02h
 
 IO_GPIO_OUT, IO_GPIO_IN, IO_UART_DATA, IO_UART_STATUS, IO_UART_DIV, IO_TIMER = range(6)
 
@@ -50,7 +56,10 @@ class ISS:
         self.uart_busy_until = -1  # last cycle with tx_busy = 1
         self.timer_base = (0, 0)   # timer = value + (cycle - at)
         self.cycle = 0             # cycle at which the current instruction's FETCH starts
-        self.spi_log = []          # (cycle CS falls, cs index, is_write, addr24, nbytes)
+        # (cycle CS falls, cs index, is_write, addr24, nbytes); the two boot
+        # commands to the flash come first
+        self.spi_log = [(1, 0, True, 0, 1), (19, 0, True, 0, 2)]
+        self.boot_left = BOOT      # extra cycles of the first FETCH
         self.instret = 0
         self.halted = False
         self.trace = []            # (pc, insn, cycles)
@@ -107,7 +116,7 @@ class ISS:
             else:
                 v = 0
             return v & MASK, 1
-        return self._spi(addr, n, False, 0, at), 2 + 2 * (32 + 8 * n)
+        return self._spi(addr, n, False, 0, at), 2 + 2 * (20 + 2 * n)
 
     def store(self, addr, n, v, at):
         """Write at cycle `at` (start of MEM). Returns mem cycles."""
@@ -129,11 +138,12 @@ class ISS:
         if self._sel(addr) == 0:
             return 1  # flash is read only: write ignored, done at once
         self._spi(addr, n, True, v, at)
-        return 2 + 2 * (32 + 8 * n)
+        return 2 + 2 * (14 + 2 * n)
 
     # -- execution ----------------------------------------------------------
     def fetch(self):
-        self.spi_log.append((self.cycle + 1, self._sel(self.pc), False, self.pc & 0xFFFFFF, 4))
+        self.spi_log.append((self.cycle + self.boot_left + 1, self._sel(self.pc), False,
+                             self.pc & 0xFFFFFF, 4))
         a24 = self.pc & 0xFFFFFF
         m = self.mem[self._sel(self.pc)]
         return sum(m.get((a24 + k) & 0xFFFFFF, 0) << (8 * k) for k in range(4))
@@ -158,8 +168,9 @@ class ISS:
         imm_u = i & 0xFFFFF000
         imm_j = sx((((i >> 31) & 1) << 20) | (((i >> 12) & 0xFF) << 12) |
                    (((i >> 20) & 1) << 11) | (((i >> 21) & 0x3FF) << 1), 21)
-        cyc = 132
-        mem_at = start + 132  # first cycle of MEM / SHIFT / BRANCH
+        cyc = FETCH + self.boot_left + 2
+        self.boot_left = 0
+        mem_at = start + cyc  # first cycle of MEM / SHIFT / BRANCH
         npc = (pc + 4) & MASK
 
         def alu(x, y, f3, sub_or_sra):

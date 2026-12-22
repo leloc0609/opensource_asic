@@ -3,7 +3,7 @@ project:
   title:        "RV32E microcontroller"      # Project title
   author:       "Le Loc"      # Your name
   discord:      ""      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
-  description:  "Multi-cycle RV32E RISC-V CPU running from SPI flash and PSRAM, with GPIO, UART and timer"      # One line description of what your project does
+  description:  "Multi-cycle RV32E RISC-V CPU running from quad SPI flash and PSRAM, with GPIO, UART and timer"      # One line description of what your project does
   language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
   clock_hz:     30000000       # Clock frequency in Hz (or 0 if not applicable)
 
@@ -45,11 +45,11 @@ pinout:
 
   # Bidirectional pins
   uio[0]: "CS0 flash"
-  uio[1]: "MOSI (SD0)"
-  uio[2]: "MISO (SD1)"
+  uio[1]: "SD0 (quad data, bidir)"
+  uio[2]: "SD1 (quad data, bidir)"
   uio[3]: "SCK"
-  uio[4]: "SD2 (driven high)"
-  uio[5]: "SD3 (driven high)"
+  uio[4]: "SD2 (quad data, bidir)"
+  uio[5]: "SD3 (quad data, bidir)"
   uio[6]: "CS1 PSRAM A"
   uio[7]: "CS2 PSRAM B"
 

@@ -8,7 +8,15 @@
 \usepackage[margin=2cm]{geometry}
 \usepackage{xcolor}
 \usepackage{tikz}
-\usetikzlibrary{arrows.meta,positioning,fit,calc,shapes.geometric,shapes.symbols,backgrounds}
+\usetikzlibrary{arrows.meta,positioning,fit,calc,shapes.geometric,shapes.symbols,shapes.gates.logic.US,backgrounds,patterns}
+% Multiplexer symbol drawn over a node (behind its text): \muxR = output on the
+% right (narrow right side), \muxD = output at the bottom. Optional arg: fill.
+\newcommand{\muxR}[2][soft]{\begin{scope}[on background layer]\draw[thick,fill=#1]
+  (#2.north west) -- ($(#2.north east)!0.22!(#2.south east)$) --
+  ($(#2.south east)!0.22!(#2.north east)$) -- (#2.south west) -- cycle;\end{scope}}
+\newcommand{\muxD}[2][soft]{\begin{scope}[on background layer]\draw[thick,fill=#1]
+  (#2.north west) -- (#2.north east) -- ($(#2.south east)!0.22!(#2.south west)$) --
+  ($(#2.south west)!0.22!(#2.south east)$) -- cycle;\end{scope}}
 \usepackage{booktabs}
 \usepackage{tabularx}
 \usepackage{longtable}
@@ -53,15 +61,20 @@
 \title{\textbf{RV32E Microcontroller for Tiny Tapeout}\\[4pt]
        \large Design document --- \texttt{tt\_um\_leloc0609\_rv32}}
 \author{Le Loc}
-\date{Revision 0.22 --- 20 December 2026}
+\date{Revision 0.39 --- 22 December 2026}
 
 \begin{document}
 \maketitle
 
 
-\textbf{Status.} RTL complete (\sig{src/project.v}, \sig{rv32\_soc.v}, \sig{rv\_core.v}, \sig{spi\_mem.v}, \sig{uart.v});
-Verilator \sig{-Wall} lint clean. RTL simulation: 18 tests pass against a reference model
-(Section~\ref{sec:verif}). Second hardening run, at 30\,MHz (Section~\ref{sec:run2}): 3$\times$2 tiles; DRC, LVS, the Tiny Tapeout precheck and the gate-level test pass, and setup and hold timing are met in every corner. Scan chain inserted with Fault (Section~\ref{sec:dft}): 824-bit chain; the chip is now built from the scan netlist. Third run (Section~\ref{sec:run3}): layout clean and scan chain working, but setup fails in the slow corner ($-$5.49\,ns).
+\textbf{Status.} RTL complete and lint clean; 18 RTL tests pass against a reference model
+(Section~\ref{sec:verif}). Quad SPI memory interface, 60 clocks per ALU instruction
+(Section~\ref{sec:spi}). The chip is built from Fault's scan netlist (837-bit chain,
+Section~\ref{sec:dft}); its latest hardening, run~8, is clean: DRC, LVS,
+antenna, the Tiny Tapeout precheck and 19/19 gate-level tests pass, and timing is met in every
+corner at 30\,MHz (+3.27\,ns in the slow corner, Section~\ref{sec:run58}). A trial flow with
+OpenROAD's scan chain instead of Fault, run~9e, is also clean, with 9\,\% fewer cells and
++4.38\,ns (Section~\ref{sec:run9}).
 
 \textbf{Scope.} This is an experimental project. It ends at a clean GDS that passes the
 layout and Tiny Tapeout checks; the design will \emph{not} be submitted to a shuttle or fabricated.
@@ -90,11 +103,11 @@ Item & Choice \\
 ISA & RV32E (16 registers), base integer instructions; no M/C/F, no CSRs or interrupts \\
 Microarchitecture & Multi-cycle, one shared 32-bit adder, single-port register file (rs1 read during fetch), 1-bit/cycle shifter \\
 Process / rules & SkyWater SKY130A, \sig{sky130\_fd\_sc\_hd} cells; Tiny Tapeout ttsky27a template (not submitted) \\
-Clock & 30\,MHz (33.3\,ns): met without scan (+2.3\,ns); with scan the slow corner fails by 5.5\,ns \\
-Memory & External: 16\,MB SPI flash (code) + 2 $\times$ 8\,MB PSRAM (data), 1-bit SPI, SCK = 15\,MHz \\
+Clock & 30\,MHz (33.3\,ns): met in every corner (slow corner: run~8 +3.27\,ns, run~9e +4.38\,ns) \\
+Memory & External: 16\,MB SPI flash (code) + 2 $\times$ 8\,MB PSRAM (data), quad SPI (4 bits per SCK), SCK = 15\,MHz \\
 Peripherals & GPIO (7 out, 8 in), UART 8N1 at 115\,200 baud, 32-bit timer \\
-Size & 4\,079 generic / 3\,752 SKY130 cells, 801 flip-flops; 3$\times$2 tiles at 56\,\% utilisation \\
-Performance & $\approx$132 clocks per ALU instruction ($\approx$0.23 MIPS at 30\,MHz) \\
+Size & 5\,145 SKY130 cells, 808 flip-flops before scan (6\,024 cells with the scan chain); 3$\times$2 tiles \\
+Performance & $\approx$60 clocks per ALU instruction ($\approx$0.5 MIPS at 30\,MHz) \\
 \bottomrule
 \end{tabularx}
 \caption{Key figures.}
@@ -114,7 +127,7 @@ Performance & $\approx$132 clocks per ALU instruction ($\approx$0.23 MIPS at 30\
   \draw[very thick] (-4.8,-1.6) -- (5.2,-1.6) node[above left,font=\footnotesize]{memory bus};
   \draw[->,thick] (core.south) -- (0,-1.6);
   \node[blk,minimum width=44mm,minimum height=14mm] (spi) at (-2.6,-3.3)
-    {\textbf{spi\_mem}\\\footnotesize SPI master, mode 0, SCK = clk/2\\\footnotesize releases pins during reset};
+    {\textbf{spi\_mem}\\\footnotesize quad SPI master, mode 0, SCK = clk/2\\\footnotesize releases pins during reset};
   \node[blk,minimum width=48mm,minimum height=14mm] (io) at (2.9,-3.3)
     {\textbf{I/O block}\\\footnotesize GPIO $\cdot$ UART $\cdot$ TIMER};
   \draw[->,thick] (-2.6,-1.6) -- node[left,font=\scriptsize]{addr[31] = 0} (spi.north);
@@ -153,15 +166,14 @@ Pin & Dir & Function \\
 \sig{uo\_out[4]} & out & UART TX (demo-board convention) \\
 \sig{uo\_out[7:5,3:0]} & out & General-purpose outputs (GPIO\_OUT); \sig{uo\_out[7]} is scan out in test mode \\
 \sig{uio[0]} & out & CS0 --- flash chip select \\
-\sig{uio[1]} & out & MOSI / SD0 \\
-\sig{uio[2]} & in & MISO / SD1 \\
+\sig{uio[1]}, \sig{uio[2]} & in/out & SD0, SD1 --- quad SPI data bits 0 and 1 \\
 \sig{uio[3]} & out & SCK \\
-\sig{uio[4]}, \sig{uio[5]} & out & SD2 / SD3, driven high (WP\#, HOLD\# inactive) \\
+\sig{uio[4]}, \sig{uio[5]} & in/out & SD2, SD3 --- data bits 2 and 3 (WP\#, HOLD\# of the flash until QE is set; driven high then) \\
 \sig{uio[6]} & out & CS1 --- PSRAM A \\
 \sig{uio[7]} & out & CS2 --- PSRAM B \\
 \bottomrule
 \end{tabularx}
-\caption{Pin assignment.\label{tab:pins} All \sig{uio} pins become inputs while reset is held (section~\ref{sec:reset}).}
+\caption{Pin assignment.\label{tab:pins} All \sig{uio} pins become inputs while reset is held (section~\ref{sec:reset}). SD0--SD3 are outputs while the chip sends a command, address, mode byte or write data, and inputs during dummy cycles, read data and idle.}
 \end{table}
 
 \subsection{External hardware}
@@ -204,104 +216,6 @@ What the board does for this design:
       ETR board uses an RP2350B. Nothing in this design depends on which.
 \end{itemize}
 
-\begin{figure}[H]
-\centering
-\resizebox{\textwidth}{!}{%
-\begin{tikzpicture}[
-  silk/.style={text=white,font=\sffamily\scriptsize\bfseries},
-  silks/.style={text=white,font=\sffamily\tiny},
-  trace/.style={draw=pcbtrace,line width=1.1pt,rounded corners=3pt},
-  call/.style={font=\scriptsize,align=left,anchor=west},
-  lead/.style={draw=black!70,thin}]
-  % ---------- board ----------
-  \fill[pcbpurple,rounded corners=10pt] (0,0) rectangle (12,10);
-  \foreach \x/\y in {0.55/0.55,11.45/0.55,0.55/9.45,11.45/9.45} {
-    \fill[copper] (\x,\y) circle (0.32); \fill[white] (\x,\y) circle (0.18);}
-  \node[silk,anchor=west,font=\sffamily\small\bfseries] at (1.0,9.45) {Tiny Tapeout Demoboard};
-  % ---------- traces ----------
-  \foreach \x in {3.85,6.05,8.25} \foreach \d in {-0.45,-0.15,0.15,0.45} \draw[trace] (\x+\d,3.2) -- (\x+\d,1.55);
-  \foreach \y in {6.2,6.5,6.8} \draw[trace] (9.2,\y) -- (9.75,\y);
-  \draw[trace] (9.2,4.4) -- (9.65,4.4); \draw[trace] (9.2,4.1) -- (9.65,4.1);
-  \foreach \y in {5.5,5.9,6.3,6.7,7.1,7.5} \draw[trace] (2.05,\y) -- (2.75,\y);
-  \draw[trace] (10.45,9.1) -- (10.45,7.25);
-  % ---------- breakout (red sub-board) ----------
-  \fill[black!40] (2.85,3.15) rectangle (9.35,9.05);
-  \fill[breakoutred,rounded corners=4pt] (2.75,3.25) rectangle (9.25,9.15);
-  \fill[black!80] (3.1,4.2) rectangle (3.5,8.2);  % DF12 connectors
-  \fill[black!80] (8.5,4.2) rectangle (8.9,8.2);
-  \foreach \i in {0,...,15} {\fill[copper] (3.18,4.35+\i*0.24) rectangle (3.42,4.43+\i*0.24);
-                             \fill[copper] (8.58,4.35+\i*0.24) rectangle (8.82,4.43+\i*0.24);}
-  % QFN die package with pads
-  \fill[black!85] (5.0,5.2) rectangle (7.0,7.2);
-  \foreach \i in {0,...,9} {
-    \fill[copper!80] (5.12+\i*0.18,7.2) rectangle (5.2+\i*0.18,7.35);
-    \fill[copper!80] (5.12+\i*0.18,5.05) rectangle (5.2+\i*0.18,5.2);
-    \fill[copper!80] (4.85,5.32+\i*0.18) rectangle (5.0,5.4+\i*0.18);
-    \fill[copper!80] (7.0,5.32+\i*0.18) rectangle (7.15,5.4+\i*0.18);}
-  \fill[white] (5.2,7.0) circle (0.05);
-  \node[text=white!85,font=\sffamily\tiny\bfseries,align=center] at (6.0,6.2) {SKY130\\ttsky27a};
-  \node[silk] at (6.0,8.65) {ASIC BREAKOUT};
-  \node[silks] at (6.0,3.75) {tinytapeout.com};
-  % ---------- DIP switches (ui_in) ----------
-  \fill[black!85] (0.75,4.9) rectangle (2.05,8.1);
-  \foreach \i in {0,...,7} {\fill[black!60] (1.0,5.05+\i*0.38) rectangle (1.8,5.3+\i*0.38);
-                            \fill[white] (1.0,5.05+\i*0.38) rectangle (1.35,5.3+\i*0.38);}
-  \node[silk,rotate=90] at (0.45,6.5) {INPUT};
-  % ---------- buttons ----------
-  \foreach \y/\t in {2.9/RESET,1.8/CLOCK} {
-    \fill[black!25] (1.05,\y-0.4) rectangle (1.85,\y+0.4);
-    \fill[black!80] (1.45,\y) circle (0.25);
-    \node[silks,anchor=east] at (1.0,\y) {\t};}
-  % ---------- USB-C ----------
-  \fill[black!30,rounded corners=2pt] (10.0,9.1) rectangle (10.9,10.15);
-  \fill[black!60,rounded corners=1pt] (10.15,9.6) rectangle (10.75,10.05);
-  \node[silks] at (10.45,8.85) {USB};
-  % ---------- RP2350B ----------
-  \fill[black!85] (9.75,5.95) rectangle (11.15,7.25);
-  \foreach \i in {0,...,6} {
-    \fill[copper!80] (9.85+\i*0.18,7.25) rectangle (9.93+\i*0.18,7.37);
-    \fill[copper!80] (9.85+\i*0.18,5.83) rectangle (9.93+\i*0.18,5.95);
-    \fill[copper!80] (9.63,6.05+\i*0.17) rectangle (9.75,6.13+\i*0.17);
-    \fill[copper!80] (11.15,6.05+\i*0.17) rectangle (11.27,6.13+\i*0.17);}
-  \node[text=white!85,font=\sffamily\tiny\bfseries] at (10.45,6.6) {RP2350B};
-  % ---------- 7-segment (uo_out) ----------
-  \fill[black!10] (9.75,3.35) rectangle (11.15,5.15);
-  \begin{scope}[line width=2.2pt,line cap=round,draw=red!35]
-    \draw (10.2,4.85)--(10.7,4.85); \draw (10.2,4.25)--(10.7,4.25); \draw (10.2,3.65)--(10.7,3.65);
-    \draw (10.12,4.77)--(10.12,4.33); \draw (10.78,4.77)--(10.78,4.33);
-    \draw (10.12,4.17)--(10.12,3.73); \draw (10.78,4.17)--(10.78,3.73);
-  \end{scope}
-  \node[silks] at (10.45,3.1) {uo\_out};
-  % ---------- Pmod headers ----------
-  \foreach \x/\t/\u in {3.85/INPUT/ui\_in, 6.05/BIDIR/uio, 8.25/OUTPUT/uo\_out} {
-    \fill[black!88] (\x-0.75,0.35) rectangle (\x+0.75,1.55);
-    \foreach \c in {0,...,5} \foreach \r in {0,1}
-      \fill[black!45] (\x-0.62+\c*0.25,0.65+\r*0.6) circle (0.07);
-    \node[silk] at (\x,2.05) {\t};
-    \node[silks] at (\x,1.75) {\u};}
-  % ---------- QSPI Pmod plugged into BIDIR ----------
-  \fill[black!60] (5.3,-0.05) rectangle (6.8,0.35);           % header pins
-  \fill[pmodgreen,rounded corners=3pt] (4.65,-2.75) rectangle (7.45,-0.05);
-  \foreach \x/\l in {5.2/U1,6.05/U2,6.9/U3} {
-    \fill[black!85] (\x-0.3,-2.15) rectangle (\x+0.3,-0.95);
-    \foreach \i in {0,...,3} {\fill[black!25] (\x-0.42,-1.1-\i*0.28) rectangle (\x-0.3,-1.02-\i*0.28);
-                              \fill[black!25] (\x+0.3,-1.1-\i*0.28) rectangle (\x+0.42,-1.02-\i*0.28);}
-    \node[silks] at (\x,-2.35) {\l};}
-  \node[silk] at (6.05,-0.5) {QSPI Pmod};
-  % ---------- callouts ----------
-  \draw[lead] (11.15,6.6) -- (12.5,6.6) node[call] {\textbf{RP2350B}: clock, reset,\\project select, UART$\leftrightarrow$USB};
-  \draw[lead] (10.9,9.9) -- (12.5,9.9) node[call] {USB-C to PC};
-  \draw[lead] (11.15,4.25) -- (12.5,4.25) node[call] {7-segment display\\shows \texttt{uo\_out}};
-  \draw[lead] (3.6,8.75) -- (-0.4,8.75) node[call,anchor=east] {ASIC breakout: the\\ttsky27a die with\\this design};
-  \draw[lead] (7.45,-1.4) -- (12.5,-1.4) node[call] {\textbf{QSPI Pmod} in the BIDIR\\header: U1 flash, U2/U3 PSRAM};
-  \draw[lead] (0.75,6.5) -- (-0.4,6.5) node[call,anchor=east] {DIP switches\\drive \texttt{ui\_in}};
-  \draw[lead] (1.05,2.35) -- (-0.4,2.35) node[call,anchor=east] {RESET and\\CLOCK buttons};
-\end{tikzpicture}}
-\caption{Drawing of the demo board (top view, simplified, not to scale), showing only the
-parts this design uses. The QSPI Pmod plugs into the BIDIR header. The RP2350B supplies the
-clock and reset, selects this project, and bridges the UART to a PC over USB.}
-\end{figure}
-
 \subsubsection{QSPI Pmod}
 
 \begin{figure}[H]
@@ -327,7 +241,9 @@ U3: APS6404L PSRAM (``RAM B'') & CS2 & 8\,MB & More data \\
 \bottomrule
 \end{tabularx}
 \caption{Memories on the QSPI Pmod. All three support 1-bit SPI and 4-bit QSPI; this
-design uses 1-bit SPI with commands \texttt{0x03} (read) and \texttt{0x02} (write).
+design uses quad SPI with commands \texttt{EBh} (quad I/O read, flash and PSRAM) and
+\texttt{38h} (quad write, PSRAM). The flash needs its Quad Enable bit set first, which the
+chip does after every reset (Section~\ref{sec:spiboot}).
 Each chip-select line has a 1\,k$\Omega$ pull-up, so a memory stays deselected while the
 pins are not driven.}
 \end{table}
@@ -363,8 +279,8 @@ $\rightarrow$ memories. Pmod connectors use Digilent numbering: the top row is p
   \draw[thick,dashed,rounded corners=3pt] (9.7,0) rectangle (16.4,-6.2);
   \node[font=\small\bfseries] at (13.05,-0.35) {QSPI Pmod};
   % rows: uio, pin, name, y
-  \foreach \u/\pn/\nm/\y in {0/1/CS0/-0.8, 1/2/SD0 = MOSI/-1.6, 2/3/SD1 = MISO/-2.2, 3/4/SCK/-2.8,
-                            4/7/SD2 = WP\#/-3.4, 5/8/SD3 = HOLD\#/-4.0, 6/9/CS1/-4.8, 7/10/CS2/-5.6} {
+  \foreach \u/\pn/\nm/\y in {0/1/CS0/-0.8, 1/2/SD0/-1.6, 2/3/SD1/-2.2, 3/4/SCK/-2.8,
+                            4/7/SD2/-3.4, 5/8/SD3/-4.0, 6/9/CS1/-4.8, 7/10/CS2/-5.6} {
     \draw[thick] (3.4,\y) -- (6.2,\y);
     \node[font=\scriptsize\ttfamily,above] at (4.8,\y-0.06) {uio[\u]};
     \node[font=\scriptsize] at (6.9,\y) {pin \pn};
@@ -394,22 +310,22 @@ $\rightarrow$ memories. Pmod connectors use Digilent numbering: the top row is p
 \caption{How the CPU reaches the memories. \sig{spi\_mem} drives eight \sig{uio} pins; the
 demo board carries them to the BIDIR Pmod header (pin numbers shown), and on the Pmod
 SCK and SD0--SD3 go to all three memories while each chip-select line goes to one.
-SD2 and SD3 are held high, because in 1-bit SPI mode they act as the flash's
-write-protect and hold inputs.}
+SD0--SD3 carry 4 bits per SCK in both directions. Until the flash's QE bit is set, SD2 and
+SD3 are its write-protect and hold inputs, so the chip drives them high during the
+single-bit boot commands.}
 \end{figure}
 
-\paragraph{What happens on one instruction fetch.}
-The core asks for 4 bytes at the PC. \sig{spi\_mem} sees \sig{addr[25:24]} = \texttt{00},
-pulls \sig{uio[0]} (CS0) low so only the flash listens, then clocks out
-\texttt{0x03} and the 24-bit address on SD0 while toggling SCK. The flash answers with
-32 bits on SD1, which \sig{spi\_mem} shifts in, byte-swaps and hands to the core. CS0
-goes high again. PSRAM accesses are the same with CS1 or CS2.
+\paragraph{What happens on one instruction fetch.} \sig{spi\_mem} pulls CS0 low, sends
+\texttt{EBh}, the address and a mode byte, releases SD0--SD3, and after four dummy cycles
+takes in the 32-bit instruction, four bits per SCK (Section~\ref{sec:corebus},
+Figure~\ref{fig:fetchwave}). PSRAM accesses are the same with CS1 or CS2.
 
 \paragraph{Programming the flash.}
 The RP2350B on the demo board is also wired to the \sig{uio} pins. While it holds
 \sig{rst\_n} low, this chip releases all \sig{uio} pins (section~\ref{sec:reset}), so the
 RP2350B can drive the same SPI lines and write a program into the flash. When reset is
-released, the CPU starts fetching from flash address 0.
+released, the chip sets the flash's Quad Enable bit and the CPU starts fetching from flash
+address 0.
 
 \paragraph{Pinout check.}
 The \sig{uio} assignment in Table~\ref{tab:pins} matches the Tiny Tapeout pinout specification
@@ -500,7 +416,7 @@ J & \multicolumn{4}{c|}{imm[20|10:1|11|19:12]} & rd & opcode & JAL \\
   w/.style={->,thick},
   lab/.style={font=\scriptsize,fill=white,inner sep=1pt},
   >={Stealth[length=2mm]}]
-  \node[r,minimum width=16mm] (npc) at (0,2.4) {next-PC\\mux};
+  \node[r,draw=none,fill=none,minimum width=16mm,font=\scriptsize] (npc) at (0,2.4) {next PC}; \muxD{npc}
   \node[r,minimum width=16mm] (pc)  at (0,0.8) {PC};
   \node[r,minimum width=16mm] (inc) at (0,-0.8) {+4};
   \node[r] (ir)  at (2.6,0.8) {IR};
@@ -508,20 +424,20 @@ J & \multicolumn{4}{c|}{imm[20|10:1|11|19:12]} & rd & opcode & JAL \\
   \node[r,minimum width=20mm,minimum height=26mm] (rf) at (5.2,0) {register\\file\\x1--x15\\\scriptsize 1 read port};
   \node[r] (A) at (7.6,0.8) {A};
   \node[r] (B) at (7.6,-0.8) {B};
-  \node[r,minimum width=10mm] (ma) at (9.6,0.8) {mux};
-  \node[r,minimum width=10mm] (mb) at (9.6,-0.8) {mux};
+  \node[r,draw=none,fill=none,minimum width=8mm,minimum height=9mm] (ma) at (9.6,0.8) {}; \muxR{ma}
+  \node[r,draw=none,fill=none,minimum width=8mm,minimum height=9mm] (mb) at (9.6,-0.8) {}; \muxR{mb}
   \node[r,minimum width=16mm,minimum height=28mm,fill=accent!10] (alu) at (11.4,0) {ALU\\[2pt]adder\\+ logic};
-  \node[r,minimum width=14mm,minimum height=28mm] (wb) at (13.6,0) {write-\\back\\mux};
-  \node[r,minimum width=14mm] (am) at (2.6,-2.4) {addr\\mux};
+  \node[r,draw=none,fill=none,minimum width=12mm,minimum height=28mm,font=\scriptsize] (wb) at (13.6,0) {write-\\back}; \muxR{wb}
+  \node[r,draw=none,fill=none,minimum width=14mm,font=\scriptsize] (am) at (2.6,-2.4) {address}; \muxD{am}
   \node[r,minimum width=18mm] (ld) at (5.2,-2.4) {load extend};
   \draw[very thick] (-0.8,-3.6) -- (14.6,-3.6);
   \node[font=\scriptsize,anchor=north] at (9,-3.65) {memory bus $\rightarrow$ spi\_mem / I/O block};
   % PC loop
   \draw[w] (npc) -- (pc);
   \draw[w] (pc) -- (inc);
-  \draw[w] (inc.west) -- ++(-0.5,0) |- node[lab,pos=0.25]{pc+4} (npc.west);
+  \draw[w] (inc.west) -- ++(-0.5,0) |- node[lab,pos=0.25]{pc+4} ($(npc.north)+(-0.45,0.3)$) -- ($(npc.north)+(-0.45,0)$);
   % fetch / memory address
-  \draw[w] (pc.east) -- (1.2,0.8) |- (am.west);
+  \draw[w] (pc.east) -- (1.2,0.8) |- ($(am.north)+(-0.3,0.3)$) -- ($(am.north)+(-0.3,0)$);
   \draw[w] ($(A.south)+(-0.3,0)$) -- (7.3,0.1) -- (6.6,0.1) -- (6.6,-1.75) -- node[lab]{address} (2.9,-1.75) -- ($(am.north)+(0.3,0)$);
   \draw[w] (am.south) -- (2.6,-3.6);
   \draw[w] (3.6,-3.6) -- (3.6,0.05) -- (2.6,0.05) -- (ir.south);
@@ -536,21 +452,21 @@ J & \multicolumn{4}{c|}{imm[20|10:1|11|19:12]} & rd & opcode & JAL \\
   \draw[w] (6.2,0.8) -- (A.west);
   \draw[w] (6.2,-0.8) -- (B.west);
   % operand muxes
-  \draw[w] (A.east) -- (ma.west);
+  \draw[w] (A.east) -- ($(ma.west)+(0,-0.18)$);
   \draw[w] ($(B.east)+(0,0.12)$) -- ($(mb.west)+(0,0.12)$);
-  \draw[w] ($(pc.east)+(0,0.18)$) -- (0.95,0.98) |- (9.6,1.65) node[lab,pos=0.62]{pc} -- (ma.north);
+  \draw[w] ($(pc.east)+(0,0.18)$) -- (0.95,0.98) |- (9.0,1.65) node[lab,pos=0.62]{pc} -- (9.0,0.98) -- ($(ma.west)+(0,0.18)$);
   \draw[w] (dec.east) -- (8.6,2.6) -- node[lab,pos=0.3]{imm} (8.6,-0.95) -- ($(mb.west)+(0,-0.15)$);
   \draw[w] (ma.east) -- (alu.west |- ma.east);
   \draw[w] (mb.east) -- (alu.west |- mb.east);
   % results
   \draw[w] (alu.east) -- (wb.west);
-  \draw[w] (11.9,1.4) -- (11.9,4.2) -- node[lab,pos=0.5]{jump / branch target} (0,4.2) -- (npc.north);
+  \draw[w] (11.9,1.4) -- (11.9,4.2) -- node[lab,pos=0.5]{jump / branch target} (0.45,4.2) -- ($(npc.north)+(0.45,0)$);
   \draw[w] (10.9,1.4) -- (10.9,3.9) -- node[lab,pos=0.5]{address} (7.6,3.9) -- (A.north);
-  \draw[w] (dec.north) -- (5.2,3.3) -- node[lab,pos=0.8]{imm (LUI)} (13.75,3.3) -- (13.75,1.4);
-  \draw[w] (13.3,1.4) -- (13.3,3.6) -- node[lab,pos=0.25]{write rd} (6.45,3.6) -- (6.45,1.1) -- (6.2,1.1);
-  \draw[w] (inc.south) -- (0,-3.0) -- node[lab,pos=0.55]{pc+4 (JAL/JALR)} (13.95,-3.0) -- (13.95,-1.4);
+  \draw[w] (dec.north) -- (5.2,3.3) -- node[lab,pos=0.8]{imm (LUI)} (12.55,3.3) -- (12.55,1.0) -- (wb.west |- 0,1.0);
+  \draw[w] (wb.east) -- (14.6,0) -- (14.6,3.6) -- node[lab,pos=0.25]{write rd} (6.45,3.6) -- (6.45,1.1) -- (6.2,1.1);
+  \draw[w] (inc.south) -- (0,-3.0) -- node[lab,pos=0.55]{pc+4 (JAL/JALR)} (12.7,-3.0) -- (12.7,-1.0) -- (wb.west |- 0,-1.0);
   \draw[w] (5.2,-3.6) -- (ld.south);
-  \draw[w] (ld.east) -- node[lab,pos=0.5]{load data} (13.3,-2.4) -- (13.3,-1.4);
+  \draw[w] (ld.east) -- node[lab,pos=0.5]{load data} (12.45,-2.4) -- (12.45,-0.5) -- (wb.west |- 0,-0.5);
 \end{tikzpicture}}
 \caption{Datapath. Five multiplexers (next-PC, address, operand A, operand B, write-back) set by the control FSM make one adder serve every instruction. The register file has one read port: in the last FETCH cycle it is addressed by the rs1 field of the incoming word on the memory bus (red), so A is loaded together with IR; afterwards it is addressed by the rs2 field of IR. The ALU result goes straight into the write-back mux. Not drawn: A $\rightarrow$ write-back (shift result) and B $\rightarrow$ memory write data.}
 \end{figure}
@@ -587,7 +503,7 @@ each holding one 32-bit value. Almost every instruction reads its inputs from re
 and writes its result back to one: \sig{add x3, x1, x2} reads x1 and x2, adds them and
 writes the sum into x3, without touching memory. Only loads and stores move data between
 memory and registers (the RISC-V \emph{load/store} style). On this chip that matters: a
-register read costs no extra cycles, a memory access over SPI costs about 130.
+register read costs no extra cycles, a memory access over SPI costs about 50.
 
 \begin{figure}[H]
 \centering
@@ -643,25 +559,10 @@ always @(posedge clk)
 \end{lstlisting}
 \end{minipage}
 
-\textbf{One read port, one write port.} The file reads one register per cycle, so the two
-source registers are read in different cycles (Table~\ref{tab:rfports}). A second read
-port would read both at once, but it needs a second 32-bit 16:1 multiplexer. Reading rs1
-straight from the instruction bits arriving on the memory bus in the last FETCH cycle
-gets almost the same speed for free: the only cost is the one-cycle RS2 state.
-\begin{table}[htbp]
-\centering
-\small
-\begin{tabularx}{\textwidth}{@{}lL@{}}
-\toprule
-Cycle & Register file action \\
-\midrule
-Last FETCH cycle & Read rs1, addressed by \sig{mem\_rdata[18:15]} of the incoming instruction word; loaded into A at the same edge as IR \\
-RS2 & Read rs2, addressed by \sig{ir[23:20]}; loaded into B \\
-EXEC, SHIFT or MEM & Write rd (\sig{ir[10:7]}) with the result: ALU result, sum, PC+4, immediate (LUI), shift result or load data \\
-\bottomrule
-\end{tabularx}
-\caption{\label{tab:rfports}When the register file is read and written.}
-\end{table}
+\textbf{One read port.} The file reads one register per cycle: rs1 in the last FETCH
+cycle, addressed by the incoming instruction word, and rs2 in the RS2 state; rd is written in
+EXEC, SHIFT or MEM. A second read port would save the RS2 cycle but needs a second 32-bit
+16:1 multiplexer (+29\,\% area for $-$0.75\,\% cycles in a trial).
 
 Figure~\ref{fig:rs1timing} shows the trick cycle by cycle. During FETCH the read address
 is wired to bits [18:15] of \sig{mem\_rdata}, the word \sig{spi\_mem} is assembling. For
@@ -670,8 +571,8 @@ nothing uses it. In the last FETCH cycle \sig{mem\_done} is high and \sig{mem\_r
 the whole instruction, so its rs1 field already addresses the right register. At the end of
 that cycle one clock edge loads both IR (from \sig{mem\_rdata}) and A (from the register
 file). Without the trick the core would first have to store the instruction in IR and then
-spend an extra RS1 cycle reading rs1 from \sig{ir[18:15]}: 133 cycles per ALU instruction
-instead of 132, with no saving in hardware except one multiplexer input.
+spend an extra RS1 cycle reading rs1 from \sig{ir[18:15]}: 61 cycles per ALU instruction
+instead of 60, with no saving in hardware except one multiplexer input.
 
 \begin{figure}[htbp]
 \centering
@@ -683,7 +584,7 @@ instead of 132, with no saving in hardware except one multiplexer input.
     \node[anchor=east,font=\small\ttfamily] at (-0.2,\y) {\n};
   \node[anchor=east,font=\small,align=right] at (-0.2,-8.6) {state without\\the trick};
   % cycle numbers
-  \foreach \i/\t in {0/{0\,\dots\,127},1/128,2/129,3/130,4/131,5/{132 = 0}}
+  \foreach \i/\t in {0/{0\,\dots\,55},1/56,2/57,3/58,4/59,5/{60 = 0}}
     \node[font=\scriptsize,mute] at (\i*\u+0.8,0.55) {\t};
   % clock
   \foreach \i in {0,...,5} {
@@ -694,7 +595,7 @@ instead of 132, with no saving in hardware except one multiplexer input.
     \draw[dashed,mute] (\i*\u,0.35) -- (\i*\u,-9.0);
     \node[circle,draw,inner sep=1pt,font=\scriptsize\bfseries,fill=white] at (\i*\u,-7.8) {\k};}
   % state
-  \busseg{0}{4.8}{-0.8}{FETCH (130 cycles)}
+  \busseg{0}{4.8}{-0.8}{FETCH (58 cycles)}
   \busseg{4.8}{6.4}{-0.8}{RS2}
   \busseg{6.4}{8.0}{-0.8}{EXEC}
   \busseg{8.0}{9.6}{-0.8}{FETCH}
@@ -726,7 +627,7 @@ instead of 132, with no saving in hardware except one multiplexer input.
   \busseg{0}{8.0}{-7.2}{\textcolor{mute}{old value}}
   \busseg{8.0}{9.6}{-7.2}{result}
   % without the trick
-  \busseg{0}{4.8}{-8.6}{FETCH (130 cycles)}
+  \busseg{0}{4.8}{-8.6}{FETCH (58 cycles)}
   \busseg{4.8}{6.4}{-8.6}{\textcolor{breakoutred}{\textbf{RS1}}}
   \busseg{6.4}{8.0}{-8.6}{RS2}
   \busseg{8.0}{9.6}{-8.6}{EXEC}
@@ -736,7 +637,7 @@ instead of 132, with no saving in hardware except one multiplexer input.
 FETCH cycle). Edge \textbf{1}: IR $\leftarrow$ \sig{mem\_rdata} and A $\leftarrow$ x[rs1]
 at the same time. Edge \textbf{2}: B $\leftarrow$ x[rs2]. Edge \textbf{3}: rd $\leftarrow$
 result, PC $\leftarrow$ PC+4, next FETCH starts. Bottom row: the same instruction with a
-separate RS1 state takes 133 cycles instead of 132.}
+separate RS1 state takes 61 cycles instead of 60.}
 \end{figure}
 
 
@@ -744,29 +645,6 @@ separate RS1 state takes 133 cycles instead of 132.}
 input are smaller, and RISC-V leaves registers undefined after reset anyway. Start-up
 code must set every register it uses (the stack pointer first), and every test clears
 x1--x15 before it starts (Section~\ref{sec:compared}).
-
-\textbf{Register names.} Software usually uses the ABI names (Table~\ref{tab:abi}). They are
-aliases that only the assembler and compiler know; the roles are conventions that let
-separately compiled functions call each other. \sig{addi sp, sp, -16} and
-\sig{addi x2, x2, -16} are the same instruction.
-\begin{table}[htbp]
-\centering
-\small
-\begin{tabular}{@{}lll@{}}
-\toprule
-Register & ABI name & Usual role \\
-\midrule
-x0 & \sig{zero} & always 0 \\
-x1 & \sig{ra} & return address (\sig{call}, \sig{ret}) \\
-x2 & \sig{sp} & stack pointer \\
-x3, x4 & \sig{gp}, \sig{tp} & global and thread pointer \\
-x5--x7 & \sig{t0}--\sig{t2} & temporaries \\
-x8, x9 & \sig{s0}, \sig{s1} & saved registers (\sig{s0} is also the frame pointer) \\
-x10--x15 & \sig{a0}--\sig{a5} & function arguments and return values \\
-\bottomrule
-\end{tabular}
-\caption{\label{tab:abi}RV32E register names (ilp32e ABI).}
-\end{table}
 
 \subsection{Control state machine}
 
@@ -811,12 +689,13 @@ x10--x15 & \sig{a0}--\sig{a5} & function arguments and return values \\
 \toprule
 State & Action & Duration (\sig{clk} cycles) & Time at 30\,MHz \\
 \midrule
-FETCH & 4-byte SPI read at PC $\rightarrow$ IR. In the last cycle the register file, addressed by the rs1 field of the incoming word, also loads rs1 $\rightarrow$ A & 130 & 4.33\,$\mu$s \\
+FETCH & 4-byte quad SPI read at PC $\rightarrow$ IR. In the last cycle the register file, addressed by the rs1 field of the incoming word, also loads rs1 $\rightarrow$ A. The first FETCH after reset is 52 cycles longer (boot, Section~\ref{sec:spiboot}) & 58 & 1.93\,$\mu$s \\
 RS2 & Register file reads rs2 $\rightarrow$ B & 1 & 33.3\,ns \\
 EXEC & ALU operation, write rd, next PC; or branch to a helper state & 1 & 33.3\,ns \\
 SHIFT & A shifts 1 bit per cycle while cnt counts down, then rd $\leftarrow$ A & $k + 1$ & $(k+1) \times 33.3$\,ns \\
 BRANCH & PC $\leftarrow$ PC + imm (taken branch) & 1 & 33.3\,ns \\
-MEM & SPI read/write of $n$ = 1, 2 or 4 bytes at A ($2 + 2(32 + 8n)$ cycles) & 82 / 98 / 130 & 2.73 / 3.27 / 4.33\,$\mu$s \\
+MEM & SPI read of $n$ = 1, 2 or 4 bytes at A ($2 + 2(20 + 2n)$ cycles) & 46 / 50 / 58 & 1.53 / 1.67 / 1.93\,$\mu$s \\
+    & or SPI write ($2 + 2(14 + 2n)$ cycles) & 34 / 38 / 46 & 1.13 / 1.27 / 1.53\,$\mu$s \\
     & or I/O register access & 1 & 33.3\,ns \\
 HALT & Idle until reset & --- & --- \\
 \bottomrule
@@ -832,27 +711,32 @@ HALT & Idle until reset & --- & --- \\
 \toprule
 Instruction class & \sig{clk} cycles & Time at 30\,MHz \\
 \midrule
-ALU, LUI, AUIPC, JAL, JALR, branch not taken & 132 & 4.4\,$\mu$s \\
-Branch taken & 133 & 4.4\,$\mu$s \\
-Shift by $k$ & $133 + k$ & 4.4--5.5\,$\mu$s \\
-I/O load or store & 133 & 4.4\,$\mu$s \\
-Byte / half / word load or store to SPI memory & 214 / 230 / 262 & 7.1 / 7.7 / 8.7\,$\mu$s \\
+ALU, LUI, AUIPC, JAL, JALR, branch not taken & 60 (132) & 2.0\,$\mu$s \\
+Branch taken & 61 (133) & 2.0\,$\mu$s \\
+Shift by $k$ & $61 + k$ ($133 + k$) & 2.0--3.1\,$\mu$s \\
+I/O load or store & 61 (133) & 2.0\,$\mu$s \\
+Byte / half / word load from SPI memory & 106 / 110 / 118 (214 / 230 / 262) & 3.5 / 3.7 / 3.9\,$\mu$s \\
+Byte / half / word store to SPI memory & 94 / 98 / 106 (214 / 230 / 262) & 3.1 / 3.3 / 3.5\,$\mu$s \\
 \bottomrule
 \end{tabular}
-\caption{\label{tab:cycles}Cycle counts. About 98\,\% of an ALU instruction is the instruction fetch over SPI, which is why a faster (pipelined) core would not help.}
+\caption{\label{tab:cycles}Cycle counts with quad SPI; in brackets the same with the earlier
+single-bit SPI. About 97\,\% of an ALU instruction (58 of 60 cycles) is still the instruction
+fetch, which is why a faster (pipelined) core would not help; quad SPI makes most programs
+about 2.2 times faster.}
 \end{table}
 
 %=====================================================================
 \section{SPI memory controller (\texttt{spi\_mem.v})}
 
-\subsection{How SPI works}
+\subsection{How quad SPI works}
 
 \textbf{SPI} (Serial Peripheral Interface) is a simple way for one chip to exchange data
-with another over a few wires, one bit at a time. It is the most common interface for
-small flash and RAM chips, because it needs only four pins however large the memory is.
-One side is the \textbf{master}, which starts every transfer and generates the clock; the
-other side is the \textbf{slave}. In this design the RV32E chip is the master and the flash
-and PSRAMs are slaves.
+with another over a few wires. It is the most common interface for small flash and RAM
+chips, because the pin count does not grow with the memory size. One side is the
+\textbf{master}, which starts every transfer and generates the clock; the other side is the
+\textbf{slave}. In this design the RV32E chip is the master and the flash and PSRAMs are
+slaves. The chip uses \textbf{quad SPI} (QSPI): four data lines that both sides can drive,
+so every clock pulse moves four bits.
 
 \begin{table}[H]
 \centering
@@ -861,52 +745,88 @@ and PSRAMs are slaves.
 \toprule
 Signal & Direction & Pin & Meaning \\
 \midrule
-SCK  & master $\rightarrow$ slave & \sig{uio[3]} & Serial clock. One pulse moves one bit in each direction. \\
-MOSI & master $\rightarrow$ slave & \sig{uio[1]} & Master Out, Slave In: command, address and write data. \\
-MISO & slave $\rightarrow$ master & \sig{uio[2]} & Master In, Slave Out: read data. \\
+SCK  & master $\rightarrow$ slave & \sig{uio[3]} & Serial clock. One pulse moves one 4-bit nibble (one bit during a command). \\
+SD0  & both & \sig{uio[1]} & Data bit 0. Also carries the command byte, one bit per SCK. \\
+SD1  & both & \sig{uio[2]} & Data bit 1. \\
+SD2  & both & \sig{uio[4]} & Data bit 2. On the flash it is WP\# (write protect) until QE is set. \\
+SD3  & both & \sig{uio[5]} & Data bit 3. On the flash it is HOLD\# until QE is set. \\
 CS\# & master $\rightarrow$ slave & \sig{uio[0,6,7]} & Chip select, active low. One per slave; a transfer lasts while it is low. \\
 \bottomrule
 \end{tabularx}
-\caption{The four SPI signals.}
+\caption{Quad SPI signals and their pins. SD0--SD3 change direction inside a transfer: the
+chip drives them for the command, address and write data, the memory for the read data.}
 \end{table}
 
-\paragraph{Two shift registers in a ring.}
-Inside, both sides hold a shift register. On each SCK pulse the master shifts its top
-bit out on MOSI and the slave shifts its top bit out on MISO, and each takes in the
-other's bit at the bottom. After 8 pulses the two have swapped a byte. Data therefore
-always moves in both directions at once; a side that has nothing to say just sends
-bits that the other ignores.
+\paragraph{Two shift registers joined by four lines.}
+Inside, both sides hold a shift register (Figure~\ref{fig:qring}). On each SCK pulse the
+side that is sending puts its top nibble on SD0--SD3, and the receiving side shifts that
+nibble in at the bottom; after two pulses a byte has moved. Each side drives the lines
+through \emph{tri-state} drivers: when the driver's enable is 0 its output floats and the
+other side can drive the line. In \texttt{spi\_mem} that enable is the register
+\sig{spi\_sd\_oe}; in the memory it is on only while it sends read data. A transfer
+therefore has a \emph{turnaround}: after the address and mode byte the chip turns its
+drivers off, and a few \emph{dummy} SCK cycles pass before the memory turns its own on, so
+the two sides never drive a line at the same time.
 
 \begin{figure}[H]
 \centering
+\resizebox{\linewidth}{!}{%
 \begin{tikzpicture}[
   reg/.style={draw,thick,fill=soft,minimum width=6mm,minimum height=6mm,font=\scriptsize},
   >={Stealth[length=2mm]}]
-  % master
-  \draw[thick,rounded corners=3pt,fill=accent!8] (-0.4,-0.9) rectangle (5.2,1.5);
-  \node[font=\small\bfseries,anchor=west] at (-0.3,1.15) {Master (this chip, \texttt{spi\_mem})};
+  % boxes
+  \draw[thick,rounded corners=3pt,fill=accent!8] (-0.5,-1.7) rectangle (6.3,1.6);
+  \node[font=\small\bfseries,anchor=west] at (-0.4,1.3) {Master (this chip, \texttt{spi\_mem})};
+  \draw[thick,rounded corners=3pt] (8.7,-1.7) rectangle (15.4,1.6);
+  \node[font=\small\bfseries,anchor=east] at (15.3,1.3) {Slave (flash or PSRAM)};
+  % registers: master MSB nibble on the right, slave MSB nibble on the left
   \foreach \i in {0,...,7} \node[reg] (m\i) at (0.3+\i*0.6,0) {};
-  \node[font=\tiny] at (m0.north) [above] {MSB};
-  \node[font=\tiny] at (m7.north) [above] {LSB};
-  % slave
-  \draw[thick,rounded corners=3pt] (8.8,-0.9) rectangle (14.4,1.5);
-  \node[font=\small\bfseries,anchor=west] at (8.9,1.15) {Slave (flash or PSRAM)};
-  \foreach \i in {0,...,7} \node[reg] (s\i) at (9.5+\i*0.6,0) {};
-  \node[font=\tiny] at (s0.north) [above] {MSB};
-  \node[font=\tiny] at (s7.north) [above] {LSB};
-  % MOSI: master MSB out (left) ... route over to slave LSB in (right)
-  \draw[->,thick,accent] (m0.west) -- ++(-0.5,0) |- (6.95,-1.4) node[below,font=\scriptsize]{MOSI}
-        -| ([xshift=4mm]s7.east) -- (s7.east);
-  % MISO: slave MSB out -> master LSB in
-  \draw[->,thick] (s0.west) -- ++(-0.4,0) |- (6.95,-0.45) node[above,font=\scriptsize]{MISO} -| ([xshift=4mm]m7.east) -- (m7.east);
-  % SCK and CS
-  \draw[->,thick] (5.2,0.75) -- node[above,font=\scriptsize]{SCK} (8.8,0.75);
-  \draw[->,thick] (5.2,1.25) -- node[above,font=\scriptsize]{CS\#} (8.8,1.25);
-\end{tikzpicture}
-\caption{SPI as two shift registers joined in a ring. Each SCK pulse shifts both
-registers by one bit: the master's MSB goes to the slave on MOSI while the slave's
-MSB comes back on MISO. Bits travel most-significant first.}
+  \foreach \i in {0,...,7} \node[reg] (s\i) at (10.4+\i*0.6,0) {};
+  \node[font=\tiny,below=1pt] at (m7.south) {sr[31:28]};
+  \node[font=\tiny,below=1pt] at (m0.south) {sr[3:0]};
+  \node[font=\tiny,below=1pt] at (s0.south) {top nibble};
+  \node[font=\tiny,above=1pt] at (m3.north east) {\texttt{sr}: 8 nibbles};
+  % master tri-state driver (points right)
+  \draw[thick,fill=white] (5.2,-0.25) -- (5.2,0.25) -- (5.7,0) -- cycle;
+  \draw[->,thick] (m7.east) -- (5.2,0);
+  \draw[->,thick,blue!60!black] (5.45,0.65) node[left,font=\scriptsize]{\sig{spi\_sd\_oe}} -- (5.45,0.13);
+  % slave tri-state driver (points left)
+  \draw[thick,fill=white] (9.8,-0.25) -- (9.8,0.25) -- (9.3,0) -- cycle;
+  \draw[->,thick] (s0.west) -- (9.8,0);
+  \draw[->,thick,blue!60!black] (9.55,0.65) node[right,font=\scriptsize]{on in the read data phase} -- (9.55,0.13);
+  % the four-line bus
+  \draw[line width=1.6pt,accent] (5.7,0) -- (9.3,0);
+  \draw[thick,accent] (7.4,-0.18) -- (7.6,0.18);
+  \node[font=\scriptsize,accent,above] at (7.5,0.18) {SD[3:0]};
+  \node[font=\tiny,accent,below] at (7.5,-0.18) {4 lines};
+  % master input tap -> bottom nibble
+  \fill (6.0,0) circle (1.6pt);
+  \draw[->,thick] (6.0,0) -- (6.0,-1.25) -- (-0.25,-1.25) -- (-0.25,0) -- (m0.west);
+  \node[font=\tiny,above] at (2.9,-1.25) {read data in: shifted into \texttt{sr[3:0]}};
+  % slave input tap -> its bottom nibble
+  \fill (9.0,0) circle (1.6pt);
+  \draw[->,thick] (9.0,0) -- (9.0,-1.25) -- (15.1,-1.25) -- (15.1,0) -- (s7.east);
+  \node[font=\tiny,above] at (12.4,-1.25) {command, address, write data in};
+  % SCK and CS#
+  \draw[->,thick] (6.3,0.75) -- node[above,font=\scriptsize]{SCK} (8.7,0.75);
+  \draw[->,thick] (6.3,1.2) -- node[above,font=\scriptsize]{CS\#} (8.7,1.2);
+\end{tikzpicture}}
+\caption{Quad SPI as two shift registers joined by four bidirectional lines. Each SCK
+pulse moves one nibble, most significant first, from the side whose tri-state driver is
+on into the bottom of the other side's register. Only one driver is on at a time:
+\sig{spi\_sd\_oe} in the chip, the read-data phase in the memory.}
+\label{fig:qring}
 \end{figure}
+
+\paragraph{Plain, dual and quad SPI.}
+Plain SPI has one line in each direction, MOSI (master out) and MISO (master in), and moves
+one bit per clock; dual SPI uses two bidirectional lines. Quad SPI turns MOSI, MISO and the
+flash's WP\# and HOLD\# pins into SD0--SD3. Every quad memory still powers up understanding
+plain SPI, so the command byte always goes out one bit per SCK on SD0, with SD1--SD3 held
+high; only the address and data use all four lines. A W25Q flash also ignores quad commands
+until its Quad Enable bit (QE) is set, which the chip does at boot
+(Section~\ref{sec:spiboot}). This design used plain SPI up to revision 0.29; quad SPI
+cuts an instruction fetch from 130 to 58 clocks.
 
 \paragraph{Clock modes.}
 SPI has four \emph{modes}, set by two choices: whether SCK idles low or high (CPOL),
@@ -916,9 +836,9 @@ changes data while SCK is low, and the receiver reads it on the rising edge. Mod
 supported by every common SPI memory.
 
 \paragraph{Several devices on one bus.}
-SCK, MOSI and MISO are shared by all three memories; each memory has its own chip-select
-line. Only the memory whose CS\# is low listens and drives MISO; the others ignore SCK and
-leave MISO undriven. Pulling CS\# high again ends the transfer, and the next transfer
+SCK and the data lines are shared by all three memories; each memory has its own chip-select
+line. Only the memory whose CS\# is low listens and drives data; the others ignore SCK and
+leave the lines undriven. Pulling CS\# high again ends the transfer, and the next transfer
 starts from scratch.
 
 \paragraph{Commands.}
@@ -932,102 +852,131 @@ each transfer to start with a one-byte \emph{command}, usually followed by an ad
 \toprule
 Command & Name & Sequence on the wires (after CS\# goes low) \\
 \midrule
-\texttt{0x03} & Read  & master sends \texttt{0x03} + 24-bit address; the memory then sends bytes from that address for as long as SCK keeps running \\
-\texttt{0x02} & Write & master sends \texttt{0x02} + 24-bit address + the bytes to store (PSRAM only; flash writes need erase and are not used) \\
+\texttt{EBh} & Quad I/O read & command on SD0 (8 SCK); 24-bit address on SD0--SD3 (6 SCK); mode byte (2 SCK); 4 dummy SCK; then the memory sends bytes from that address, 4 bits per SCK, for as long as SCK keeps running. Flash and PSRAM; on the PSRAM the mode byte and dummy are its 6 wait cycles \\
+\texttt{38h} & Quad write & command on SD0 (8 SCK); 24-bit address on SD0--SD3 (6 SCK); the bytes to store, 4 bits per SCK (PSRAM only; flash writes need erase and are not used) \\
+\texttt{50h} & Volatile SR write enable & flash only, at boot: allows the next status-register write without wearing the flash \\
+\texttt{31h} & Write status register 2 & flash only, at boot: \texttt{31h 02h} sets the Quad Enable bit (QE) \\
 \bottomrule
 \end{tabularx}
-\caption{The two memory commands this design uses. Flash and PSRAM support many more
-(fast read, quad modes, erase, ID); they are not needed here.}
+\caption{The memory commands this design uses. Flash and PSRAM support many more
+(continuous read, QPI mode with the command on four lines, erase, ID); they are not needed here.}
 \end{table}
 
-\paragraph{Single, dual and quad SPI.}
-Plain SPI moves one bit per clock. \emph{Quad} SPI (QSPI) turns MOSI, MISO and two extra
-pins (SD2, SD3) into four bidirectional data lines and moves four bits per clock. The
-QSPI Pmod supports both. This design uses plain single-bit SPI because the controller is
-much smaller; the price is about four times longer memory accesses.
+\subsection{How \texttt{spi\_mem} uses SPI}\label{sec:spi}
 
-\subsection{How \texttt{spi\_mem} uses SPI}
-
-Each bus access becomes one SPI transaction (mode 0, SCK = clk/2):
+Each bus access becomes one quad SPI transaction (mode 0, SCK = clk/2):
 \begin{itemize}
-\item read: command \texttt{0x03}, 24-bit address, then 1/2/4 bytes in;
-\item write: command \texttt{0x02}, 24-bit address, then 1/2/4 bytes out;
+\item read: command \texttt{EBh}, 24-bit address, mode byte \texttt{FFh}, 4 dummy SCK, then 1/2/4 bytes in;
+\item write: command \texttt{38h}, 24-bit address, then 1/2/4 bytes out (PSRAM only);
 \item address bits [25:24] choose CS0 (flash), CS1 (PSRAM A) or CS2 (PSRAM B);
-\item bytes travel lowest address first; the controller reassembles them little-endian;
+\item bytes travel lowest address first, high nibble first; the controller reassembles them little-endian;
 \item writes to the flash are ignored and complete at once.
 \end{itemize}
 
-One 32-bit shift register does all the work: it shifts command and address out of its
-top bit (MOSI) while shifting MISO in at the bottom; for a write it is reloaded with the
-data after the 32nd bit. MOSI changes while SCK is low; MISO is sampled at the end of the
-SCK-high phase.
+One 32-bit shift register \sig{sr} does all the work. During the command it shifts one bit
+per SCK out of its top bit onto SD0; after that it shifts four bits per SCK out of
+\sig{sr[31:28]} onto SD3--SD0 while taking SD3--SD0 in at the bottom. For a write it is
+reloaded with the data after the address. Outputs change while SCK is low; inputs are sampled
+at the end of the SCK-high phase. One more register, \sig{spi\_sd\_oe}, sets the direction of
+all four data pins: high from the start of a transfer, low after the mode byte of a read.
+A transfer of $N$ SCK cycles takes $2 + 2N$ clocks: $N = 20 + 2n$ for a read and $14 + 2n$ for
+a write of $n$ bytes.
+
+\newcommand{\sckrow}[3]{% x0, number of pulses, y: SCK pulses 0.45 wide
+  \draw[thick] (0,#3-0.25) -- (#1,#3-0.25);
+  \foreach \i in {1,...,#2} {
+    \pgfmathsetmacro{\x}{#1+(\i-1)*0.45}
+    \draw[thick] (\x,#3-0.25) -- (\x,#3+0.25) -- (\x+0.225,#3+0.25) -- (\x+0.225,#3-0.25) -- (\x+0.45,#3-0.25);}}
 
 \begin{figure}[H]
 \centering
 \begin{tikzpicture}[x=1cm,y=1cm]
-  \foreach \n/\y in {CS1/0,SCK/-1,MOSI/-2,MISO/-3} \node[anchor=east,font=\small\ttfamily] at (-0.2,\y) {\n};
-  \draw[thick] (0,0.25) -- (0.6,0.25) -- (0.6,-0.25) -- (13.4,-0.25) -- (13.4,0.25) -- (14,0.25);
-  \draw[thick] (0,-1.25) -- (0.8,-1.25);
-  \foreach \i in {0,...,30} {
-    \pgfmathsetmacro{\x}{0.8+\i*0.4}
-    \draw[thick] (\x,-1.25) -- (\x,-0.75) -- (\x+0.2,-0.75) -- (\x+0.2,-1.25) -- (\x+0.4,-1.25);}
-  \draw[thick] (13.2,-1.25) -- (14,-1.25);
-  \busseg{0.8}{3.6}{-2}{cmd 0x03}
-  \busseg{3.6}{7.8}{-2}{address (24 bits)}
-  \draw[thick,mute] (7.8,-2) -- (13.4,-2);
-  \draw[thick,mute] (0,-3) -- (7.8,-3);
-  \busseg{7.8}{9.2}{-3}{byte 0}
-  \busseg{9.2}{10.6}{-3}{byte 1}
-  \busseg{10.6}{12.0}{-3}{byte 2}
-  \busseg{12.0}{13.4}{-3}{byte 3}
-  \draw[<->,mute] (0.8,-3.7) -- node[below,font=\scriptsize]{32 bits sent} (7.8,-3.7);
-  \draw[<->,mute] (7.8,-3.7) -- node[below,font=\scriptsize]{32 bits received} (13.4,-3.7);
+  \foreach \n/\y in {CS1/0,SCK/-1,SD0/-2,{SD[3:0]}/-3,{driven by}/-4} \node[anchor=east,font=\small\ttfamily] at (-0.2,\y) {\n};
+  \draw[thick] (0,0.25) -- (0.4,0.25) -- (0.4,-0.25) -- (13.15,-0.25) -- (13.15,0.25) -- (13.6,0.25);
+  \sckrow{0.55}{28}{-1}
+  \draw[thick] (13.15,-1.25) -- (13.6,-1.25);
+  \busseg{0.55}{4.15}{-2}{cmd \texttt{EBh} (1 bit/SCK)}
+  \draw[thick,mute] (4.15,-2) -- (13.15,-2);
+  \node[font=\tiny,mute,fill=white,inner sep=1pt] at (8.6,-2) {SD0 is bit 0 of the nibbles below};
+  \draw[thick,mute] (0.55,-3) -- (4.15,-3);
+  \node[font=\tiny,mute,fill=white,inner sep=1pt] at (2.35,-3) {SD1--SD3 held high};
+  \busseg{4.15}{6.85}{-3}{address (6 SCK)}
+  \busseg{6.85}{7.75}{-3}{\texttt{FF}}
+  \fill[pattern=north east lines,pattern color=mute] (7.75,-3.25) rectangle (9.55,-2.75);
+  \node[font=\tiny,fill=white,inner sep=1pt] at (8.65,-3) {dummy};
+  \busseg{9.55}{10.45}{-3}{\tiny byte 0}
+  \busseg{10.45}{11.35}{-3}{\tiny byte 1}
+  \busseg{11.35}{12.25}{-3}{\tiny byte 2}
+  \busseg{12.25}{13.15}{-3}{\tiny byte 3}
+  \draw[thick,fill=accent!15] (0.55,-4.25) rectangle (7.75,-3.75); \node[font=\scriptsize] at (4.15,-4) {the chip (\sig{spi\_sd\_oe} = 1)};
+  \draw[thick] (7.75,-4.25) rectangle (9.55,-3.75); \node[font=\tiny] at (8.65,-4) {nobody};
+  \draw[thick,fill=soft] (9.55,-4.25) rectangle (13.15,-3.75); \node[font=\scriptsize] at (11.35,-4) {the PSRAM};
+  \draw[<->,mute] (0.55,-4.7) -- node[below,font=\scriptsize]{8} (4.15,-4.7);
+  \draw[<->,mute] (4.15,-4.7) -- node[below,font=\scriptsize]{6} (6.85,-4.7);
+  \draw[<->,mute] (6.85,-4.7) -- node[below,font=\scriptsize]{2 + 4} (9.55,-4.7);
+  \draw[<->,mute] (9.55,-4.7) -- node[below,font=\scriptsize]{8 SCK} (13.15,-4.7);
 \end{tikzpicture}
-\caption{4-byte read from PSRAM A (SCK pulses not to scale). 64 bits $\times$ 2 clocks + 2 = 130 clocks.}
+\caption{\label{fig:qread}4-byte read from PSRAM A, to scale: 28 SCK cycles $\times$ 2 clocks
++ 2 = 58 clocks (130 with single-bit SPI). Each byte takes two SCK cycles, high nibble
+first. The chip stops driving SD0--SD3 after the mode byte \texttt{FFh}; the memory starts
+on the falling SCK edge that ends the last dummy cycle, so the lines are never driven from
+both sides. A flash read is the same on CS0.}
 \end{figure}
 
-A write uses the same frame with command \texttt{0x02}. After the 32nd bit (command and
-address sent), \texttt{spi\_mem} reloads its shift register \texttt{sr} with the store data
-\texttt{wdata}, byte-swapped so that the byte at the lowest address goes out first. MOSI
-then carries the data and MISO is ignored.
+A write uses command \texttt{38h} and no mode byte or dummy cycles, so it is 6 SCK shorter
+than a read. After the 6 address nibbles, \sig{spi\_mem} reloads \sig{sr} with the store
+data, byte-swapped so that the byte at the lowest address goes out first:
+\sig{sr <= \{wdata[7:0], wdata[15:8], wdata[23:16], wdata[31:24]\}}. The chip drives SD0--SD3
+for the whole transfer.
 
 \begin{figure}[H]
 \centering
 \begin{tikzpicture}[x=1cm,y=1cm]
-  \foreach \n/\y in {CS1/0,SCK/-1,MOSI/-2,MISO/-3} \node[anchor=east,font=\small\ttfamily] at (-0.2,\y) {\n};
-  \draw[thick] (0,0.25) -- (0.6,0.25) -- (0.6,-0.25) -- (13.4,-0.25) -- (13.4,0.25) -- (14,0.25);
-  \draw[thick] (0,-1.25) -- (0.8,-1.25);
-  \foreach \i in {0,...,30} {
-    \pgfmathsetmacro{\x}{0.8+\i*0.4}
-    \draw[thick] (\x,-1.25) -- (\x,-0.75) -- (\x+0.2,-0.75) -- (\x+0.2,-1.25) -- (\x+0.4,-1.25);}
-  \draw[thick] (13.2,-1.25) -- (14,-1.25);
-  \busseg{0.8}{3.6}{-2}{cmd 0x02}
-  \busseg{3.6}{7.8}{-2}{address (24 bits)}
-  \busseg{7.8}{9.2}{-2}{byte 0}
-  \busseg{9.2}{10.6}{-2}{byte 1}
-  \busseg{10.6}{12.0}{-2}{byte 2}
-  \busseg{12.0}{13.4}{-2}{byte 3}
-  \draw[thick,mute] (0,-3) -- (13.4,-3);
-  \node[font=\scriptsize,mute,fill=white,inner sep=1pt] at (7.1,-3) {not driven by the PSRAM; ignored};
-  \draw[<->,mute] (0.8,-3.7) -- node[below,font=\scriptsize]{32 bits: command + address} (7.8,-3.7);
-  \draw[<->,mute] (7.8,-3.7) -- node[below,font=\scriptsize]{32 bits: data} (13.4,-3.7);
-  \draw[->,accent,thick] (7.8,0.75) -- (7.8,-1.6);
-  \node[font=\scriptsize,accent,anchor=south,align=center] at (7.8,0.75) {\texttt{spi\_mem} reloads its shift register \texttt{sr}\\with the store data \texttt{wdata} (byte-swapped)};
+  \foreach \n/\y in {CS1/0,SCK/-1,SD0/-2,{SD[3:0]}/-3} \node[anchor=east,font=\small\ttfamily] at (-0.2,\y) {\n};
+  \draw[thick] (0,0.25) -- (0.4,0.25) -- (0.4,-0.25) -- (10.45,-0.25) -- (10.45,0.25) -- (10.9,0.25);
+  \sckrow{0.55}{22}{-1}
+  \draw[thick] (10.45,-1.25) -- (10.9,-1.25);
+  \busseg{0.55}{4.15}{-2}{cmd \texttt{38h} (1 bit/SCK)}
+  \draw[thick,mute] (4.15,-2) -- (10.45,-2);
+  \draw[thick,mute] (0.55,-3) -- (4.15,-3);
+  \busseg{4.15}{6.85}{-3}{address (6 SCK)}
+  \busseg{6.85}{7.75}{-3}{\tiny byte 0}
+  \busseg{7.75}{8.65}{-3}{\tiny byte 1}
+  \busseg{8.65}{9.55}{-3}{\tiny byte 2}
+  \busseg{9.55}{10.45}{-3}{\tiny byte 3}
+  \draw[->,accent,thick] (6.85,0.75) -- (6.85,-2.6);
+  \node[font=\scriptsize,accent,anchor=south,align=center] at (6.85,0.75) {\sig{sr} reloaded with \sig{wdata} (byte-swapped)};
 \end{tikzpicture}
-\caption{4-byte write (\texttt{sw}) to PSRAM A (SCK pulses not to scale). For the first
-32 bits the 32-bit shift register \texttt{sr} in \texttt{spi\_mem} holds the command and
-address. After bit 31 has been sent, \texttt{spi\_mem} reloads \texttt{sr} with the store
-data: \texttt{sr <= \{wdata[7:0], wdata[15:8], wdata[23:16], wdata[31:24]\}}
-(\texttt{spi\_mem.v}, line 82). It then keeps shifting \texttt{sr[31]} out on MOSI, so the
-data bytes follow the address without a gap. Byte 0 is
-\texttt{wdata[7:0]}, the byte at the lowest address; each byte is sent most-significant
-bit first. Same length as a read: 64 bits $\times$ 2 clocks + 2 = 130 clocks. A byte or
-half-word store simply stops after byte 0 or byte 1 (40 or 48 bits).}
+\caption{\label{fig:qwrite}4-byte write (\texttt{sw}) to PSRAM A, to scale: 22 SCK cycles
+$\times$ 2 clocks + 2 = 46 clocks (130 with single-bit SPI). A byte or half-word store
+stops after byte 0 or byte 1 (16 or 18 SCK).}
 \end{figure}
 
-Timing at 30\,MHz: SCK = 15\,MHz (below the 33\,MHz output-pad and PSRAM read limits);
-the MISO round trip (output pad, memory clock-to-output, input pad) has one clock
-period, 33\,ns.
+\subsubsection{Boot: setting the flash's Quad Enable bit}\label{sec:spiboot}
+A W25Q flash accepts quad commands only when the QE bit of its status register 2 is set;
+some part numbers leave the factory with it cleared. So that the chip works with any flash,
+\sig{spi\_mem} sets it itself after every reset, before the first instruction fetch, with two
+single-bit transfers on CS0:
+\begin{enumerate}
+\item \texttt{50h} (8 SCK, 18 clocks): write enable for the \emph{volatile} status register,
+  so the next write changes only the copy in the flash's logic, not its non-volatile cells;
+\item \texttt{31h 02h} (16 SCK, 34 clocks): status register 2 $\leftarrow$ \texttt{02h}, QE = 1.
+\end{enumerate}
+During both, the chip drives SD2 and SD3 high, because until QE is set they are the flash's
+write-protect and hold inputs. The PSRAMs need nothing. The boot costs 52 clocks once per
+reset (1.7\,$\mu$s at 30\,MHz); the core's first FETCH simply waits for it. A two-bit
+counter \sig{boot} in \sig{spi\_mem} steps through the commands and is cleared by reset.
+The flash loses the volatile QE at power-off, which does not matter because every reset
+sets it again; the demo board's programmer is free to leave QE as it is.
+
+\paragraph{Timing.}
+At 30\,MHz SCK = 15\,MHz, below the 33\,MHz output-pad limit and the PSRAM's 133\,MHz
+quad-read limit. Read data has two clock periods (66\,ns) from the SCK edge on which the
+memory changes it to the clock edge on which \sig{spi\_mem} samples it; it must cover the
+SCK output pad, the memory's clock-to-output time and the input pad (Tiny Tapeout measured
+a pad round trip of about 20\,ns). At 50\,MHz the window is 40\,ns. Between two transfers
+CS\# stays high for 2 clocks, 66\,ns at 30\,MHz; above 40\,MHz this falls below the flash's
+50\,ns deselect time after the boot's status-register write.
 
 \subsection{The bus between the core and \texttt{spi\_mem}}\label{sec:corebus}
 The core has one memory bus, and \sig{rv32\_soc.v} wires it straight into \sig{spi\_mem}
@@ -1052,15 +1001,15 @@ between. Address bit 31 (\sig{io\_sel}) keeps I/O accesses away from SPI by gati
   \node[font=\tiny,align=left,anchor=north west,mute] at (0.0,-7.3) {in rv\_core: mem\_req = FETCH $|$ MEM;\enspace mem\_addr = FETCH ? pc : a;\enspace mem\_size = FETCH ? word : funct3};
   \draw[blk] (9.2,0.7) rectangle (12.6,-7.2);
   \node[font=\small\bfseries] at (10.9,0.35) {spi\_mem};
-  \node[font=\tiny,align=center,mute] at (10.9,-6.75) {one 32-bit shift register\\SCK = clk/2};
+  \node[font=\tiny,align=center,mute] at (10.9,-6.75) {one 32-bit shift register\\quad SPI, SCK = clk/2};
   \foreach \n/\y in {mem\_req/-0.7,mem\_we/-1.4,mem\_size/-2.1,mem\_addr/-3.0,mem\_wdata/-4.0,mem\_done/-4.9,mem\_rdata/-5.6}
     \node[lab,anchor=east] at (2.85,\y) {\n};
   \foreach \n/\y in {req/-0.7,we/-1.4,size/-2.1,sel/-2.75,addr/-3.3,wdata/-4.0,done/-4.9,rdata/-5.6}
     \node[lab,anchor=west] at (9.25,\y) {\n};
   % AND gate on req
-  \node[draw,thick,fill=white,font=\scriptsize,minimum width=11mm,minimum height=6mm] (and) at (6.8,-0.7) {AND};
-  \draw[ctl] (2.9,-0.7) -- (and.west);
-  \draw[ctl] (and.east) -- (9.2,-0.7);
+  \node[and gate US,draw,thick,fill=white,logic gate inputs=in,minimum height=6mm,minimum width=8mm,anchor=input 2] (and) at (6.6,-0.7) {};
+  \draw[ctl] (2.9,-0.7) -- (and.input 2);
+  \draw[ctl] (and.output) -- ++(0.4,0) |- (9.2,-0.7);
   % we, size
   \draw[ctl] (2.9,-1.4) -- node[w,above,pos=0.88]{1 bit} (9.2,-1.4);
   \draw[ctl] (2.9,-2.1) -- node[w,above,pos=0.88]{[1:0]} (9.2,-2.1);
@@ -1071,9 +1020,8 @@ between. Address bit 31 (\sig{io\_sel}) keeps I/O accesses away from SPI by gati
   \draw[ctl] (4.4,-3.0) |- (9.2,-2.75); \node[w,above] at (7.6,-2.75) {mem\_addr[25:24]};
   \draw[ctl] (4.4,-3.0) |- (9.2,-3.3);  \node[w,below] at (7.6,-3.3) {mem\_addr[23:0]};
   % io_sel up to the AND (inverted input) and down to the muxes
-  \draw[thick] (3.5,-3.0) -- (3.5,0.0) -- (6.8,0.0);
-  \draw[thick,->] (6.8,0.0) -- (and.north);
-  \node[w,anchor=south west] at (3.6,0.0) {io\_sel = mem\_addr[31], inverted};
+  \draw[thick,->] (3.5,-3.0) -- (3.5,0.0) -- (6.2,0.0) |- (and.input 1);
+  \node[w,anchor=south west] at (3.6,0.0) {io\_sel = mem\_addr[31]};
   \draw[thick] (3.5,-3.0) -- (3.5,-6.45) -- (5.75,-6.45);
   \draw[thick,->] (5.75,-6.45) -- (5.75,-6.08);
   \node[w,above] at (4.6,-6.45) {io\_sel};
@@ -1096,21 +1044,23 @@ between. Address bit 31 (\sig{io\_sel}) keeps I/O accesses away from SPI by gati
   \draw[thick,->] (6.25,-5.8) -- (6.0,-5.8);
   \fill (6.25,-5.8) circle (1.2pt);
   % pins
-  \foreach \n/\y in {spi\_cs\_n[2:0]/-1.4,spi\_sck/-2.4,spi\_mosi/-3.4,spi\_miso/-4.4}
+  \foreach \n/\y in {spi\_cs\_n[2:0]/-1.4,spi\_sck/-2.15,spi\_sd\_out[3:0]/-2.9,spi\_sd\_oe/-3.65,spi\_sd\_in[3:0]/-4.4}
     \node[lab,anchor=east] at (12.55,\y) {\n};
-  \draw[thick,->] (12.6,-1.4) -- (13.7,-1.4);
-  \draw[thick,->] (12.6,-2.4) -- (13.7,-2.4);
-  \draw[thick,->] (12.6,-3.4) -- (13.7,-3.4);
-  \draw[thick,<-] (12.6,-4.4) -- (13.7,-4.4);
-  \node[w,above] at (13.15,-1.4) {uio[7,6,0]};
-  \node[w,above] at (13.15,-2.4) {uio[3]};
-  \node[w,above] at (13.15,-3.4) {uio[1]};
-  \node[w,above] at (13.15,-4.4) {uio[2]};
-  \draw[blk,fill=pmodgreen!12] (13.7,-0.9) rectangle (16.0,-4.9);
-  \node[font=\scriptsize,align=center] at (14.85,-2.9) {\textbf{QSPI Pmod}\\[2pt]CS0: flash\\CS1: PSRAM A\\CS2: PSRAM B};
+  \draw[thick,->] (12.6,-1.4) -- (14.6,-1.4);
+  \draw[thick,->] (12.6,-2.15) -- (14.6,-2.15);
+  \draw[thick,->] (12.6,-2.9) -- (14.6,-2.9);
+  \draw[thick,->] (12.6,-3.65) -- (14.6,-3.65);
+  \draw[thick,<-] (12.6,-4.4) -- (14.6,-4.4);
+  \node[w,above] at (13.6,-1.4) {uio[7,6,0]};
+  \node[w,above] at (13.6,-2.15) {uio[3]};
+  \node[w,above] at (13.6,-2.9) {uio[5,4,2,1]};
+  \node[w,above] at (13.6,-3.65) {uio\_oe[5,4,2,1]};
+  \node[w,above] at (13.6,-4.4) {uio[5,4,2,1]};
+  \draw[blk,fill=pmodgreen!12] (14.6,-0.9) rectangle (16.9,-4.9);
+  \node[font=\scriptsize,align=center] at (15.75,-2.9) {\textbf{QSPI Pmod}\\[2pt]CS0: flash\\CS1: PSRAM A\\CS2: PSRAM B};
   % legend
-  \draw[ctl] (13.7,-5.9) -- (14.3,-5.9); \node[font=\tiny,anchor=west] at (14.35,-5.9) {controls spi\_mem};
-  \draw[dat] (13.7,-6.25) -- (14.3,-6.25); \node[font=\tiny,anchor=west] at (14.35,-6.25) {data};
+  \draw[ctl] (14.6,-5.9) -- (15.2,-5.9); \node[font=\tiny,anchor=west] at (15.25,-5.9) {controls spi\_mem};
+  \draw[dat] (14.6,-6.25) -- (15.2,-6.25); \node[font=\tiny,anchor=west] at (15.25,-6.25) {data};
 \end{tikzpicture}
 }
 \caption{\label{fig:corebus}Bus between \sig{rv\_core} and \sig{spi\_mem}. Red: the
@@ -1127,12 +1077,12 @@ otherwise.}
 \sig{spi\_mem} port & Driven by & Role \\
 \midrule
 \sig{req} & \sig{mem\_req \& !io\_sel} & \textbf{Starts} a transaction. \sig{mem\_req} is high in the FETCH and MEM states; held high until \sig{done} \\
-\sig{we} & \sig{mem\_we} & Read (0, command \texttt{0x03}) or write (1, command \texttt{0x02}); 0 for every fetch \\
-\sig{size} & \sig{mem\_size} & 1, 2 or 4 data bytes: frame length 40, 48 or 64 bits; 4 bytes for every fetch \\
+\sig{we} & \sig{mem\_we} & Read (0, command \texttt{EBh}) or write (1, command \texttt{38h}); 0 for every fetch \\
+\sig{size} & \sig{mem\_size} & 1, 2 or 4 data bytes: 2, 4 or 8 data SCK cycles; 4 bytes for every fetch \\
 \sig{sel} & \sig{mem\_addr[25:24]} & Which chip: 0 flash (CS0), 1 PSRAM A (CS1), 2 PSRAM B (CS2) \\
 \sig{addr} & \sig{mem\_addr[23:0]} & Address sent after the command \\
 \sig{wdata} & \sig{mem\_wdata} & Store data (register \sig{b}); unused on reads \\
-\sig{done} & \sig{spi\_mem} & \textbf{Ends} the transaction: high for exactly one clock \\
+\sig{done} & \sig{spi\_mem} & \textbf{Ends} the transaction: high for exactly one clock; never during the two boot commands after reset \\
 \sig{rdata} & \sig{spi\_mem} & Read data, little-endian and right-aligned; valid only while \sig{done} is high \\
 \bottomrule
 \end{tabularx}
@@ -1154,11 +1104,12 @@ Figure~\ref{fig:fetchwave} follows one instruction fetch clock by clock, as simu
 \node[anchor=east,font=\scriptsize] at (-0.15,-2.16) {\texttt{mem\_addr}};
 \node[anchor=east,font=\scriptsize] at (-0.15,-2.88) {\texttt{CS0 (cs0\_n)}};
 \node[anchor=east,font=\scriptsize] at (-0.15,-3.60) {\texttt{SCK}};
-\node[anchor=east,font=\scriptsize] at (-0.15,-4.32) {\texttt{MOSI}};
-\node[anchor=east,font=\scriptsize] at (-0.15,-5.04) {\texttt{MISO}};
-\node[anchor=east,font=\scriptsize] at (-0.15,-5.76) {\texttt{mem\_done}};
-\node[anchor=east,font=\scriptsize] at (-0.15,-6.48) {\texttt{mem\_rdata}};
-\node[anchor=east,font=\scriptsize] at (-0.15,-7.20) {\texttt{ir}};
+\node[anchor=east,font=\scriptsize] at (-0.15,-4.32) {\texttt{SD0}};
+\node[anchor=east,font=\scriptsize] at (-0.15,-5.04) {\texttt{SD[3:0]}};
+\node[anchor=east,font=\scriptsize] at (-0.15,-5.76) {\texttt{spi\_sd\_oe}};
+\node[anchor=east,font=\scriptsize] at (-0.15,-6.48) {\texttt{mem\_done}};
+\node[anchor=east,font=\scriptsize] at (-0.15,-7.20) {\texttt{mem\_rdata}};
+\node[anchor=east,font=\scriptsize] at (-0.15,-7.92) {\texttt{ir}};
 \draw[thick] (0.000,0.220) -- (0.310,0.220) -- (0.310,-0.220) -- (0.620,-0.220);
 \draw[thick] (0.620,0.220) -- (0.930,0.220) -- (0.930,-0.220) -- (1.240,-0.220);
 \draw[thick] (1.240,0.220) -- (1.550,0.220) -- (1.550,-0.220) -- (1.860,-0.220);
@@ -1197,6 +1148,8 @@ Figure~\ref{fig:fetchwave} follows one instruction fetch clock by clock, as simu
 \draw[mute] (5.080,-6.780) -- (5.200,-6.180); \draw[mute] (5.610,-6.780) -- (5.730,-6.180);
 \fill[white] (5.010,-7.500) rectangle (5.800,-6.900);
 \draw[mute] (5.080,-7.500) -- (5.200,-6.900); \draw[mute] (5.610,-7.500) -- (5.730,-6.900);
+\fill[white] (5.010,-8.220) rectangle (5.800,-7.620);
+\draw[mute] (5.080,-8.220) -- (5.200,-7.620); \draw[mute] (5.610,-8.220) -- (5.730,-7.620);
 \busseg{0.000}{4.960}{-0.720}{FETCH (0)}
 \busseg{5.850}{8.330}{-0.720}{FETCH}
 \busseg{8.330}{8.950}{-0.720}{\tiny RS2}
@@ -1214,64 +1167,70 @@ Figure~\ref{fig:fetchwave} follows one instruction fetch clock by clock, as simu
 \draw[thick] (0.000,-3.820) -- (1.240,-3.820) -- (1.240,-3.380) -- (1.860,-3.380) -- (1.860,-3.820) -- (2.480,-3.820) -- (2.480,-3.380) -- (3.100,-3.380) -- (3.100,-3.820) -- (3.720,-3.820) -- (3.720,-3.380) -- (4.340,-3.380) -- (4.340,-3.820) -- (4.960,-3.820);
 \draw[thick] (5.850,-3.380) -- (6.470,-3.380) -- (6.470,-3.820) -- (7.090,-3.820) -- (7.090,-3.380) -- (7.710,-3.380) -- (7.710,-3.820) -- (10.810,-3.820);
 \draw[thick,mute] (0.000,-4.320) -- (0.620,-4.320);
-\busseg{0.620}{4.960}{-4.320}{command 0x03, MSB first}
+\busseg{0.620}{4.960}{-4.320}{cmd EBh, 1 bit/SCK}
 \draw[thick,mute] (5.850,-4.320) -- (7.710,-4.320);
 \draw[thick,mute] (7.710,-4.320) -- (10.190,-4.320);
-\busseg{10.190}{10.810}{-4.320}{\tiny 0x03}
-\draw[thick,mute] (0.000,-5.040) -- (4.960,-5.040);
-\node[font=\tiny,mute,fill=white,inner sep=0.5pt] at (2.480,-5.040) {not driven yet};
-\busseg{5.850}{7.710}{-5.040}{byte 3}
-\draw[thick,mute] (7.710,-5.040) -- (10.810,-5.040);
-\draw[thick] (0.000,-5.980) -- (4.960,-5.980);
-\draw[thick,accent] (5.850,-5.980) -- (7.710,-5.980) -- (7.710,-5.540) -- (8.330,-5.540) -- (8.330,-5.980) -- (10.810,-5.980);
-\draw[thick,mute] (0.000,-6.480) -- (4.960,-6.480);
-\node[font=\tiny,mute,fill=white,inner sep=0.5pt] at (2.480,-6.480) {shift register filling: not valid};
-\draw[thick,mute] (5.850,-6.480) -- (7.710,-6.480);
-\node[font=\tiny,mute,fill=white,inner sep=0.5pt] at (6.780,-6.480) {not valid};
-\busseg{7.710}{8.330}{-6.480}{}
-\draw[thick,mute] (8.330,-6.480) -- (8.380,-6.480);
-\node[font=\tiny,accent,anchor=west,fill=white,inner sep=0.5pt] at (8.380,-6.480) {$\leftarrow$ \textbf{002080B3}, valid only here};
-\busseg{0.000}{4.960}{-7.200}{previous instruction (0x00510113)}
-\busseg{5.850}{8.330}{-7.200}{previous}
-\busseg{8.330}{10.810}{-7.200}{002080B3}
-\draw[<->,mute] (0.620,-7.850) -- (7.710,-7.850) node[midway,below,font=\scriptsize,text=black] {CS0 low: 64 SCK periods = 128 clocks (4.27\,\textmu s at 30\,MHz)};
-\draw[densely dotted,mute] (0.000,0.400) -- (0.000,-7.500);
+\busseg{10.190}{10.810}{-4.320}{\tiny 1}
+\draw[thick,mute] (0.000,-5.040) -- (0.620,-5.040);
+\draw[thick,mute] (0.620,-5.040) -- (4.960,-5.040);
+\node[font=\tiny,mute,fill=white,inner sep=0.5pt] at (2.790,-5.040) {SD1--SD3 high};
+\busseg{5.850}{7.710}{-5.040}{\tiny byte 3 (low)}
+\draw[thick,mute] (7.710,-5.040) -- (10.190,-5.040);
+\node[font=\tiny,mute,fill=white,inner sep=0.5pt] at (8.950,-5.040) {not driven};
+\busseg{10.190}{10.810}{-5.040}{\tiny 1}
+\draw[thick] (0.000,-5.980) -- (0.620,-5.980) -- (0.620,-5.540) -- (4.960,-5.540);
+\draw[thick] (5.850,-5.980) -- (10.190,-5.980) -- (10.190,-5.540) -- (10.810,-5.540);
+\draw[thick] (0.000,-6.700) -- (4.960,-6.700);
+\draw[thick,accent] (5.850,-6.700) -- (7.710,-6.700) -- (7.710,-6.260) -- (8.330,-6.260) -- (8.330,-6.700) -- (10.810,-6.700);
+\draw[thick,mute] (0.000,-7.200) -- (4.960,-7.200);
+\node[font=\tiny,mute,fill=white,inner sep=0.5pt] at (2.480,-7.200) {shift register filling: not valid};
+\draw[thick,mute] (5.850,-7.200) -- (7.710,-7.200);
+\node[font=\tiny,mute,fill=white,inner sep=0.5pt] at (6.780,-7.200) {not valid};
+\busseg{7.710}{8.330}{-7.200}{}
+\draw[thick,mute] (8.330,-7.200) -- (8.380,-7.200);
+\node[font=\tiny,accent,anchor=west,fill=white,inner sep=0.5pt] at (8.380,-7.200) {$\leftarrow$ \textbf{002080B3}, valid only here};
+\busseg{0.000}{4.960}{-7.920}{previous instruction (0x00510113)}
+\busseg{5.850}{8.330}{-7.920}{previous}
+\busseg{8.330}{10.810}{-7.920}{002080B3}
+\draw[<->,mute] (0.620,-8.570) -- (7.710,-8.570) node[midway,below,font=\scriptsize,text=black] {CS0 low: 28 SCK periods = 56 clocks (1.87\,\textmu s at 30\,MHz)};
+\draw[densely dotted,mute] (0.000,0.400) -- (0.000,-8.220);
 \node[font=\scriptsize\bfseries,accent] at (0.000,0.550) {A};
-\draw[densely dotted,mute] (0.620,0.400) -- (0.620,-7.500);
+\draw[densely dotted,mute] (0.620,0.400) -- (0.620,-8.220);
 \node[font=\scriptsize\bfseries,accent] at (0.620,0.550) {B};
-\draw[densely dotted,mute] (7.710,0.400) -- (7.710,-7.500);
+\draw[densely dotted,mute] (7.710,0.400) -- (7.710,-8.220);
 \node[font=\scriptsize\bfseries,accent] at (7.710,0.550) {C};
-\draw[densely dotted,mute] (8.330,0.400) -- (8.330,-7.500);
+\draw[densely dotted,mute] (8.330,0.400) -- (8.330,-8.220);
 \node[font=\scriptsize\bfseries,accent] at (8.330,0.550) {D};
-\draw[densely dotted,mute] (9.570,0.400) -- (9.570,-7.500);
+\draw[densely dotted,mute] (9.570,0.400) -- (9.570,-8.220);
 \node[font=\scriptsize\bfseries,accent] at (9.570,0.550) {E};
-\draw[densely dotted,mute] (10.190,0.400) -- (10.190,-7.500);
+\draw[densely dotted,mute] (10.190,0.400) -- (10.190,-8.220);
 \node[font=\scriptsize\bfseries,accent] at (10.190,0.550) {F};
 \end{tikzpicture}}
 \caption{\label{fig:fetchwave}One instruction fetch, clock by clock (from the demo
-simulation; most of the 128-clock SPI frame is cut out).
+simulation; most of the 56-clock SPI frame is cut out).
 \textbf{A}: the core enters FETCH and drives \sig{mem\_req} = 1, \sig{mem\_addr} =
 \sig{pc} = \texttt{0x54}, \sig{mem\_size} = word, \sig{mem\_we} = 0; bits [25:24] = 0
 select the flash.
 \textbf{B}: one clock later \sig{spi\_mem} has loaded its shift register with
-\texttt{\{0x03, addr\}} and pulls CS0 low; SCK starts toggling at clk/2 and the command
-goes out MSB first on MOSI, then the 24 address bits.
-After 32 bits the flash drives MISO with the instruction bytes, lowest address first.
-\textbf{C}: after the 64th SCK period \sig{spi\_mem} raises CS0 and \sig{mem\_done} for
+\texttt{\{EBh, addr\}}, pulls CS0 low and starts driving SD0--SD3 (\sig{spi\_sd\_oe} = 1);
+SCK toggles at clk/2 and the command goes out MSB first on SD0. Then the 24 address bits and
+the mode byte go out four bits per SCK; \sig{spi\_sd\_oe} falls, and after 4 dummy SCK
+the flash drives the instruction bytes on SD0--SD3, lowest address first, high nibble first.
+\textbf{C}: after the 28th SCK period \sig{spi\_mem} raises CS0 and \sig{mem\_done} for
 one clock; only in this clock is \sig{mem\_rdata} = \texttt{0x002080B3} valid.
 \textbf{D}: the core latches it into \sig{ir} (and, through the rs1 field of
 \sig{mem\_rdata}, reads x1 into \sig{a} in the same clock) and moves to RS2;
 \sig{mem\_req} falls.
 \textbf{E}: after EXEC, \sig{pc} = \texttt{0x58} and the next FETCH raises
 \sig{mem\_req} again.
-\textbf{F}: CS0 falls for the next fetch.
-From A to F: 133 clocks, of which the SPI frame is 128.}
+\textbf{F}: CS0 falls for the next fetch and the chip drives SD0--SD3 again.
+From A to F: 61 clocks (133 with single-bit SPI), of which the SPI frame is 56.}
 \end{figure}
 
 The same handshake serves every access. A load (\sig{lw}) is two of these
 transactions: the fetch from flash, then, in the MEM state, a read with \sig{sel} and
 \sig{addr} taken from the computed address (for PSRAM A, \sig{sel} = 1 and CS1 falls).
-A store sets \sig{we} = 1 and sends \sig{wdata} after the address; an access with bit 31
+A store sets \sig{we} = 1 and sends \sig{wdata} after the address (command \texttt{38h}); an access with bit 31
 set never reaches \sig{spi\_mem} and completes in one clock in the I/O block.
 
 %=====================================================================
@@ -1327,47 +1286,73 @@ constant.
   lg/.style={draw,thick,fill=soft,rounded corners=2pt,minimum height=8mm,align=center,font=\scriptsize},
   io/.style={font=\small\ttfamily},
   w/.style={-{Stealth[length=2mm]},thick},
-  note/.style={font=\scriptsize,text=mute,align=left}]
+  note/.style={font=\scriptsize,text=mute,align=left},
+  gate/.style={draw,thick,fill=soft,minimum height=8mm,minimum width=10mm},
+  bus/.style={font=\tiny,text=mute},
+  mx/.style={inner sep=0pt,minimum width=6mm}]
+% n-bit bus into a 2-input gate: one wire, a slash with the width, split to both inputs
+\newcommand{\busin}[3]{% from, gate, width
+  \draw[thick] (#1) -- ($(#2.input 1)!0.5!(#2.input 2)$) coordinate (bsp);
+  \draw[thick] ($(bsp)+(-0.5,-0.1)$) -- ($(bsp)+(-0.4,0.1)$);
+  \node[bus,above] at ($(bsp)+(-0.45,0.05)$) {#3};}
 % ---- TX ----
 \node[font=\bfseries,anchor=west] at (-1.2,1.3) {Transmitter (29 flip-flops)};
 \node[io] (div) at (-1,0) {div};
 \node[lg] (dm1) at (1.4,0) {div $-$ 1};
-\node[lg] (cmux) at (4.0,0) {load or\\count down};
+\node[mx,minimum height=11mm] (cmux) at (4.0,0) {}; \muxR{cmux}
+\node[note,above] at (cmux.north) {load at start / bit end};
 \node[ff] (tcnt) at (6.9,0) {\textbf{tx\_cnt}\\16 FF};
-\node[lg] (tz) at (9.8,0) {$=0$ ?\\bit period over};
-\draw[w] (div) -- (dm1); \draw[w] (dm1) -- (cmux); \draw[w] (cmux) -- (tcnt); \draw[w] (tcnt) -- (tz);
-\draw[w] (tcnt.south) -- ++(0,-0.35) -| node[pos=0.25,below,note]{$-1$ each clock} (cmux.south);
+\node[nor gate US,gate] (tz) at (9.9,0) {};
+\node[note,above] at (tz.north) {all zero: bit over};
+\draw[w] (div) -- (dm1); \draw[w] (dm1.east) -- ++(0.5,0) |- ($(cmux.west)+(0,0.25)$);
+\draw[w] (cmux) -- (tcnt); \busin{tcnt.east}{tz}{16}
+\draw[w] (tcnt.south) -- ++(0,-0.35) -| ($(cmux.west)+(-0.3,-0.25)$) -- ($(cmux.west)+(0,-0.25)$);
+\node[note,below] at ($(tcnt.south)+(-1.4,-0.35)$) {$-1$ each clock};
 \node[io] (start) at (-1,-2.0) {tx\_start};
 \node[ff] (tbits) at (6.9,-2.0) {\textbf{tx\_bits}\\4 FF};
-\node[lg] (tb0) at (9.8,-2.0) {$\neq 0$ ?};
+\node[or gate US,gate] (tb0) at (9.9,-2.0) {};
 \node[io] (busy) at (12.2,-2.0) {tx\_busy};
 \draw[w] (start) -- node[above,note]{load 10} (tbits);
-\draw[w] (tbits) -- (tb0); \draw[w] (tb0) -- (busy);
-\draw[w] (tz.south) -- node[right,note]{$-1$ per bit} (tbits.north east -| tz.south);
+\busin{tbits.east}{tb0}{4} \draw[w] (tb0.output) -- (busy);
+\draw[w] (tz.output) -- ++(0.3,0) |- node[pos=0.3,right,note]{$-1$ per bit} ($(tbits.north)+(0.6,0.3)$) -- ($(tbits.north)+(0.6,0)$);
 \node[io] (tdata) at (-1,-4.0) {tx\_data};
 \node[ff] (tsr) at (6.9,-4.0) {\textbf{tx\_sr}\\8 FF};
 \node[note] at (6.9,-4.95) {(stop-bit 1 is a constant:\\Yosys removed that FF)};
 \draw[w] (tdata) -- node[above,note]{load on start} (tsr);
 \draw[w] ($(tsr.north)+(0.7,0)$) -- ++(0,0.45) -- node[above,note]{shift right each bit, 1 in at top} ++(-1.4,0) -- ($(tsr.north)+(-0.7,0)$);
-\node[lg] (txmux) at (9.8,-4.0) {1 idle / 0 start /\\tx\_sr[0] / 1 stop};
+\node[mx,minimum width=11mm,minimum height=16mm] (txmux) at (10.0,-4.0) {}; \muxR{txmux}
+\foreach \v/\dy in {1/0.54,0/0.18,1/-0.54}
+  \draw[w] ($(txmux.west)+(-0.35,\dy)$) node[left,note]{\v} -- ($(txmux.west)+(0,\dy)$);
+\foreach \t/\dy in {idle/0.54,start/0.18,data/-0.18,stop/-0.54}
+  \node[font=\tiny,anchor=west,inner sep=1pt] at ($(txmux.west)+(0.03,\dy)$) {\t};
+\draw[<-,thick] (txmux.south) -- ++(0,-0.35) node[below,note]{select: tx\_bits};
 \node[ff,minimum width=14mm] (txff) at (12.2,-4.0) {\textbf{tx}\\1 FF};
 \node[io] (txpin) at (14.3,-4.0) {uo\_out[4]};
-\draw[w] (tsr) -- (txmux); \draw[w] (txmux) -- (txff); \draw[w] (txff) -- (txpin);
+\draw[w] (tsr.east) -- ++(0.25,0) |- ($(txmux.west)+(0,-0.18)$);
+\node[note,anchor=north west] at ($(tsr.east)+(0,-0.05)$) {[0]}; \draw[w] (txmux) -- (txff); \draw[w] (txff) -- (txpin);
 % ---- RX ----
 \begin{scope}[yshift=-7.6cm]
 \node[font=\bfseries,anchor=west] at (-1.2,1.6) {Receiver (37 flip-flops)};
 \node[io] (rxin) at (-1,0) {rx\_in};
-\node[lg] (sdet) at (1.6,0) {start detect\\(low while idle)};
-\node[lg] (rmux) at (4.3,0) {load div/2, div$-$1\\or count down};
+\node[and gate US,gate,logic gate inputs=in,anchor=input 1] (sdet) at (0.6,0) {};
+\node[note,below] at (sdet.south) {start detect};
+\draw[w] ($(sdet.input 2)+(-0.5,0)$) node[left,note]{idle} -- (sdet.input 2);
+\node[mx,minimum height=11mm] (rmux) at (4.3,0) {}; \muxR{rmux}
 \node[ff] (rcnt) at (7.2,0) {\textbf{rx\_cnt}\\16 FF};
-\node[lg] (rz) at (10.0,0) {$=0$ ?\\middle of bit};
-\draw[w] (rxin) -- (sdet); \draw[w] (sdet) -- (rmux); \draw[w] (rmux) -- (rcnt); \draw[w] (rcnt) -- (rz);
-\draw[w] (rcnt.south) -- ++(0,-0.35) -| node[pos=0.25,below,note]{$-1$ each clock} (rmux.south);
-\node[note] at (4.3,0.85) {div/2: first sample in the\\middle of the start bit};
+\node[nor gate US,gate] (rz) at (10.1,0) {};
+\node[note,above] at (rz.north) {all zero: middle of bit};
+\draw[w] (rxin) -- (sdet.input 1);
+\draw[w] (sdet.output) -- ++(0.35,0) |- (4.3,0.95) -- (rmux.north);
+\node[note,anchor=south west] at (4.4,0.95) {select (start, bit end, count); div/2: first sample in the middle of the start bit};
+\draw[w] ($(rmux.west)+(-0.5,0.3)$) node[left,note]{div/2} -- ($(rmux.west)+(0,0.3)$);
+\draw[w] ($(rmux.west)+(-0.5,0)$) node[left,note]{div$-$1} -- (rmux.west);
+\draw[w] (rmux) -- (rcnt); \busin{rcnt.east}{rz}{16}
+\draw[w] (rcnt.south) -- ++(0,-0.35) -| ($(rmux.west)+(-0.25,-0.3)$) -- ($(rmux.west)+(0,-0.3)$);
+\node[note,below] at ($(rcnt.south)+(-1.4,-0.35)$) {$-1$ each clock};
 \node[ff] (rbits) at (7.2,-2.0) {\textbf{rx\_bits}\\4 FF};
 \node[note,anchor=west] at (8.6,-2.0) {10 start, 9..2 data, 1 stop, 0 idle};
-\draw[w] (rz.south) -- ++(0,-0.6) -| node[pos=0.25,above,note]{$-1$ per bit} (rbits.north);
-\draw[w] (sdet.south) |- node[pos=0.75,above,note]{load 10} (rbits.west);
+\draw[w] (rz.output) -- ++(0.3,0) |- node[pos=0.3,right,note]{$-1$ per bit} ($(rbits.north)+(0.6,0.3)$) -- ($(rbits.north)+(0.6,0)$);
+\draw[w] ($(sdet.output)+(0.35,0)$) |- node[pos=0.75,above,note]{load 10} (rbits.west);
 \node[ff] (rsr) at (7.2,-4.0) {\textbf{rx\_sr}\\8 FF};
 \draw[w] (rxin.south) |- node[pos=0.75,above,note]{sample in bit middle, shift right} (rsr.west);
 \node[ff] (rdata) at (12.0,-4.0) {\textbf{rx\_data}\\8 FF};
@@ -1382,7 +1367,7 @@ constant.
 \draw[w] (rdata.south) ++(-0.6,0) -- node[left,note]{set at the same time} ($(rv.north)+(-0.6,0)$);
 \end{scope}
 \end{tikzpicture}}
-\caption{\label{fig:uartblk}UART after synthesis (pink: registers, grey: logic). 66 flip-flops,
+\caption{\label{fig:uartblk}UART after synthesis (pink: registers; gates and multiplexers as symbols; grey boxes: arithmetic). 66 flip-flops,
 323 generic gates. Clock and reset not drawn; \sig{ui\_in}, and with it RX, passes a
 2-flop synchroniser in \sig{rv32\_soc.v} first.}
 \end{figure}
@@ -1400,10 +1385,12 @@ flash in-circuit:
 \item the board holds \sig{rst\_n} low (the chip releases the SPI pins);
 \item the board writes the program image into the flash from address 0;
 \item the board stops driving the \sig{uio} pins;
-\item the board releases \sig{rst\_n}; the CPU fetches its first instruction from flash address 0;
+\item the board releases \sig{rst\_n}; the chip sets the flash's Quad Enable bit (Section~\ref{sec:spiboot}) and the CPU fetches its first instruction from flash address 0;
 \item the host opens the board's USB serial port at 115\,200 baud for UART output.
 \end{enumerate}
 The chip selects must not float low during the hand-over; the Pmod's pull-ups need checking.
+After reset \sig{uio\_oe} is \texttt{FFh} while the chip drives the SPI bus and \texttt{C9h}
+(CS, SCK out; SD0--SD3 in) during dummy cycles, read data and idle.
 
 %=====================================================================
 \section{Software interface}
@@ -1469,10 +1456,10 @@ The two runs must agree on everything a program can observe.
   \node[draw,thick,rounded corners=3pt,minimum width=86mm,minimum height=36mm] (tb) at (5.3,-1.9) {};
   \node[font=\small\bfseries,anchor=north west] at (tb.north west) {\sig{tb.v} in Icarus Verilog};
   \node[b,fill=accent!10,text width=36mm,minimum height=24mm] (dut) at (2.6,-2.2) {{\scriptsize\sig{tt\_um\_leloc0609\_rv32}}\\RTL (or gate-level\\netlist)};
-  \node[b,text width=30mm,font=\scriptsize] (fl) at (7.6,-0.9) {flash model (CS0)\\read 0x03};
-  \node[b,text width=30mm,font=\scriptsize] (pa) at (7.6,-2.2) {PSRAM A model (CS1)};
+  \node[b,text width=30mm,font=\scriptsize] (fl) at (7.6,-0.9) {flash model (CS0)\\QE, quad read \texttt{EBh}};
+  \node[b,text width=30mm,font=\scriptsize] (pa) at (7.6,-2.2) {PSRAM A model (CS1)\\\texttt{EBh}, \texttt{38h}};
   \node[b,text width=30mm,font=\scriptsize] (pb) at (7.6,-3.5) {PSRAM B model (CS2)};
-  \draw[w,<->] (dut.east |- fl) -- node[above,font=\scriptsize]{SPI} (fl.west);
+  \draw[w,<->] (dut.east |- fl) -- node[above,font=\scriptsize]{QSPI} (fl.west);
   \draw[w,<->] (dut.east |- pa) -- (pa.west);
   \draw[w,<->] (dut.east |- pb) -- (pb.west);
   % iss side
@@ -1497,7 +1484,7 @@ pins only, so the same testbench also runs on the gate-level netlist after harde
 \toprule
 Part & What it does \\
 \midrule
-\sig{test/tb.v} & Top level: the chip and three behavioural SPI memories (mode 0, 64\,KB each, cleared to 0 before every test). The models also count protocol errors: unknown command, a write to the flash, or a transfer that does not end on a byte boundary. \\
+\sig{test/tb.v} & Top level: the chip and three behavioural quad SPI memories (mode 0, 64\,KB each, cleared to 0 before every test). The flash starts with QE = 0 and accepts \texttt{EBh} only after the chip's boot commands have set it. The models count protocol errors: unknown command, a write to the flash, a transfer that does not end on a byte boundary, a read without QE, the continuous-read mode byte, a line the chip should drive but does not, and \emph{contention}, the chip and a memory driving SD0--SD3 at the same time. \\
 \sig{test/rvasm.py} & Two-pass assembler for all RV32I instructions, pseudo-instructions (\sig{li}, \sig{la}, \sig{j}, \sig{mv}, \dots), labels and \sig{.word}. Removes the need for a GCC toolchain. Encodings checked against known values. \\
 \sig{test/iss.py} & Reference model: RV32E registers, the memory map and I/O registers, and the cycle cost of every instruction (Table~\ref{tab:cycles}). It predicts the exact clock cycle at which each SPI transfer starts and which chip select it uses, and it models the timer and the UART write stall. \\
 \sig{test/test.py} & cocotb tests: loads the program into the flash model, releases reset, waits until the bus stays idle (the core has halted on ECALL) and compares. \\
@@ -1555,59 +1542,21 @@ makes each random test repeat exactly. These programs try combinations nobody wo
 by hand, such as a load right after a store to nearby bytes, or a shift by an amount
 just computed.
 
-\textbf{What \sig{run\_program} does.}
-\begin{enumerate}[nosep]
-\item Prepends \sig{mv xN, x0} for x1--x15, because registers are undefined after reset.
-\item Assembles the program with \sig{rvasm.py} into a byte image.
-\item Runs the image on the ISS to get the expected results.
-\item Starts the clock, holds reset, clears the memory models, loads the image into the
-flash model (and any PSRAM data), releases reset and waits until the bus has been idle
-for 2\,000 cycles, which means the core has halted.
-\item Compares the results (Section~\ref{sec:compared}). On a
-cycle mismatch it names the first wrong SPI transfer and the pc of the instruction
-that issued it.
-\end{enumerate}
+\textbf{What \sig{run\_program} does.} It clears x1--x15, assembles the program with
+\sig{rvasm.py}, runs it on the ISS for the expected results, loads it into the flash model,
+releases reset, waits until the bus has been idle for 2\,000 cycles (the core has halted)
+and compares (Section~\ref{sec:compared}); on a cycle mismatch it names the first wrong SPI
+transfer and the pc that issued it.
 
-\subsection{The assembler, and why no GCC is needed}
-\begin{sloppypar}
-The CPU only ever sees 32-bit instruction words. Something must turn
-\sig{add x3, x1, x2} into \sig{0x002081B3}. A RISC-V GCC toolchain can do that, but so
-can a 280-line Python script, because RV32I has only six instruction formats, each a
-fixed layout of bit fields (Table~\ref{tab:enc}).
-\end{sloppypar}
-\begin{table}[htbp]
-\centering
-\small
-\begin{tabular}{@{}cccccc@{}}
-\toprule
-funct7 & rs2 & rs1 & funct3 & rd & opcode \\
-\midrule
-\sig{0000000} & \sig{00010} & \sig{00001} & \sig{000} & \sig{00011} & \sig{0110011} \\
-\bottomrule
-\end{tabular}
-\caption{\label{tab:enc}Encoding of \sig{add x3, x1, x2} (R-type) $=$ \sig{0x002081B3}.}
-\end{table}
-\sig{rvasm.py} makes two passes. The first walks the program and records the address of
-every label. The second packs the bit fields and fills in branch and jump offsets as
-\emph{label address $-$ pc}. It also expands pseudo-instructions (\sig{li} and \sig{la}
-become LUI + ADDI, \sig{call} becomes AUIPC + JALR, plus \sig{j}, \sig{ret}, \sig{mv},
-\sig{beqz}, \dots), understands ABI register names (\sig{sp}, \sig{a0}, \dots), the
-directives \sig{.org}, \sig{.word} and \sig{.align}, and \sig{\%hi}/\sig{\%lo} and
-label arithmetic. Its output was checked against 12 known encodings.
-
-Writing our own assembler instead of using GCC has three advantages:
-\begin{itemize}[nosep]
-\item \textbf{Nothing to install.} A RISC-V GCC is a large download or a long build. The
-testbench needs only Python, cocotb and Icarus Verilog, on a laptop and in GitHub CI.
-\item \textbf{Exact control.} The tests check timing to the clock cycle, so they must know
-every instruction that runs. A C compiler chooses its own instructions and adds start-up
-code; hand-written assembly runs exactly what is written.
-\item \textbf{Generated programs.} Python writes the assembly directly: loops in the
-directed tests, and the random generator.
-\end{itemize}
-The price is that the tests cannot run C. Real firmware, for example a UART demo written
-in C, will need \sig{riscv64-unknown-elf-gcc -march=rv32e -mabi=ilp32e} with a linker
-script and start-up code. The tests in this section do not need it.
+\subsection{The assembler}
+\sig{test/rvasm.py} (about 280 lines of Python) turns the test programs into machine code, so
+the testbench needs no RISC-V GCC: RV32I has only six fixed instruction formats. It makes two
+passes (label addresses, then encoding), expands pseudo-instructions (\sig{li}, \sig{la},
+\sig{call}, \sig{j}, \sig{ret}, \sig{mv}, \dots), knows the ABI register names and
+\sig{.org}, \sig{.word}, \sig{.align}, and was checked against 12 known encodings.
+Hand-written assembly also runs exactly the instructions the cycle-exact checks expect, which
+compiled C would not. Firmware in C needs \sig{riscv64-unknown-elf-gcc -march=rv32e
+-mabi=ilp32e}.
 
 \subsection{How the reference model works}
 \sig{iss.py} is an instruction-set simulator: a Python class that executes RISC-V
@@ -1624,7 +1573,8 @@ cycle counter.
 \textbf{One instruction (\sig{step()}).}
 \begin{enumerate}[nosep]
 \item \emph{Fetch}: read four bytes at the pc and log an SPI transfer starting at cycle
-$c+1$ (chip select falls one cycle after FETCH begins).
+$c+1$ (chip select falls one cycle after FETCH begins). Before the first fetch the ISS logs
+the two boot transfers at cycles 1 and 19 and makes the first FETCH 52 cycles longer.
 \item \emph{Decode}: cut out opcode, rd, rs1, rs2, funct3, funct7 and build the five
 immediate types (I, S, B, U, J) with sign extension.
 \item \emph{Execute}: a plain \sig{if op == \dots} chain. A branch, for example, computes
@@ -1635,32 +1585,12 @@ cycle and byte count. Writes to the flash are dropped.
 \item \emph{Cycles}: add this instruction's cost to the counter.
 \end{enumerate}
 
-\textbf{Cycle model.} The ISS does not simulate clock edges. It adds each instruction's
-cost from the formulas behind Table~\ref{tab:cycles}, summarised in Table~\ref{tab:isscyc}.
-\begin{table}[htbp]
-\centering
-\small
-\begin{tabular}{@{}lr@{}}
-\toprule
-Part & Clock cycles \\
-\midrule
-FETCH $+$ RS2 $+$ EXEC (every instruction) & 132 \\
-Taken branch & $+1$ \\
-Shift by $k$ & $+(k+1)$ \\
-I/O register access & $+1$ \\
-SPI load or store of $n$ bytes & $+(66+16n)$ \\
-Store to flash (ignored) & $+1$ \\
-UART write while the transmitter is busy & wait until it is free \\
-\bottomrule
-\end{tabular}
-\caption{\label{tab:isscyc}Cycle costs used by the ISS.}
-\end{table}
-With these costs the ISS knows the exact cycle at which every chip select should fall. The
-testbench records when the chip's chip-select pins actually fall, and the two lists must
-be equal. The timer is modelled the same way: it reads as the cycle count since reset,
-and a write at cycle $c$ sets the value seen from cycle $c+1$. This is how the planted
-bug that made a taken branch one cycle slower was found, although every register and
-memory value was still correct.
+\textbf{Cycle model.} The ISS does not simulate clock edges: it adds each instruction's cost
+from Table~\ref{tab:cycles} (plus 52 boot cycles before the first fetch), so it knows the
+exact cycle at which every chip select should fall, and the testbench's list of chip-select
+falls must be equal. The timer reads as the cycle count since reset. This is how the planted
+bug that made a taken branch slower was found while every register and memory value was
+still correct.
 
 \textbf{Limits.} The ISS returns 0 for the UART receive register. Bytes arriving on a
 serial line depend on when the testbench sends them, not on the program, so
@@ -1678,7 +1608,7 @@ from the chip points to a bug in one of the two.
 \toprule
 Test & Covers & Result \\
 \midrule
-\sig{reset\_releases\_bus} & \sig{uio} pins are inputs during reset, SPI outputs after; WP\#/HOLD\# high; reset during a transfer restarts the program from address 0 & pass \\
+\sig{reset\_releases\_bus} & \sig{uio} pins are inputs during reset; the boot commands drive SD0--SD3 with WP\#/HOLD\# high and set the flash's QE bit; SD0--SD3 turn to inputs after the mode byte; reset during a transfer restarts the program from address 0 & pass \\
 \sig{alu} & ADD SUB XOR OR AND SLT SLTU and the immediate forms on 8$\times$4 operand pairs (0, 1, $2^{31}-1$, $2^{31}$, $-1$, \dots): overflow, signed and unsigned compares & pass \\
 \sig{lui\_auipc} & LUI and AUIPC with zero, negative and top-bit immediates & pass \\
 \sig{jumps} & JAL forward and backward, JALR with an odd target (bit 0 cleared), call/return, JALR with rd = rs1 & pass \\
@@ -1687,7 +1617,7 @@ Test & Covers & Result \\
 \sig{loads\_stores} & All sizes; sign and zero extension; misaligned word and half accesses; negative offsets; both PSRAMs; flash data read; a write to the flash is ignored; \sig{sel} = 3 maps to PSRAM B; load into x0 & pass \\
 \sig{registers} & All 15 registers hold distinct values; writes to x0 are discarded & pass \\
 \sig{fence\_unknown\_halt} & FENCE and unknown opcodes are NOPs; EBREAK halts and nothing after it runs & pass \\
-\sig{io} & GPIO out/in, byte read of an I/O register, register aliasing, TIMER (cycle exact: two reads 133 apart, write then read), UART\_DIV reset value 260 and write, UART\_STATUS busy bit & pass \\
+\sig{io} & GPIO out/in, byte read of an I/O register, register aliasing, TIMER (cycle exact: two reads 61 apart, write then read), UART\_DIV reset value 260 and write, UART\_STATUS busy bit & pass \\
 \sig{uart\_tx} & Ten back-to-back UART writes: the core stalls while TX is busy (stall length checked by the cycle comparison), bytes decoded from the pin & pass \\
 \sig{uart\_tx\_default\_baud} & Two bytes at the reset divider (260 clocks per bit) & pass \\
 \sig{uart\_rx} & Two bytes sent into \sig{ui\_in[3]}, polled with RX\_VALID, echoed to GPIO; RX\_VALID clears on read (checked by the testbench directly, not by the ISS) & pass \\
@@ -1695,8 +1625,8 @@ Test & Covers & Result \\
 \sig{random\_long} & 2\,000 random instructions & pass \\
 \bottomrule
 \end{tabularx}
-\caption{Tests. 18 tests, about 5\,000 ISS-checked instructions and 0.86 million clock
-cycles, run in about 11 seconds.}
+\caption{Tests. 18 tests, about 5\,000 ISS-checked instructions and 0.36 million clock
+cycles (0.86 million with single-bit SPI), run in about 6 seconds.}
 \end{table}
 
 \textbf{Random tests.} The generator mixes register and immediate ALU operations, shifts,
@@ -1727,17 +1657,29 @@ No UART write stall & uart\_tx, uart\_tx\_default\_baud \\
 Timer read one higher & io, random\_1 \\
 Flash writes sent on the bus & loads\_stores, all random tests (protocol error) \\
 Taken branch 2 cycles slower, results still right & jumps, branches (cycle comparison only) \\
+\midrule
+\multicolumn{2}{@{}l}{\emph{Quad SPI (revision 0.30), each run against \sig{loads\_stores}:}} \\
+Boot writes QE = 0 & the flash ignores \texttt{EBh}: the program never runs \\
+Boot sends \texttt{06h} instead of \texttt{50h} & QE never set: the program never runs \\
+Two dummy cycles too few & data shifted by two nibbles: the program never runs \\
+SD0--SD3 in reverse order & wrong instructions: the program never runs \\
+Low address nibble sent as 0 & 95 memory mismatches \\
+Chip releases SD0--SD3 one SCK after the memory starts driving & contention and wrong data, 96 mismatches \\
 \bottomrule
 \end{tabularx}
-\caption{Mutation check.\label{tab:mut} A twelfth mutant, letting the register file write x0, changed
-nothing: x0 has no storage and always reads 0.}
+\caption{Mutation check.\label{tab:mut} A further mutant, letting the register file write x0, changed
+nothing: x0 has no storage and always reads 0. Two quad-SPI changes were not bugs and passed: a
+mode byte of \texttt{00h} instead of \texttt{FFh} (only \texttt{Ax} enables continuous read)
+and releasing SD0--SD3 two SCK later, still inside the dummy cycles.}
 \end{table}
 
 \subsection{Not covered yet}
 \begin{itemize}[nosep]
-\item Gate-level timing: the gate-level test runs the 18 tests on the hardened netlist (all pass, Section~\ref{sec:run1}), but with zero wire delays; real delays are checked by STA, not by simulation.
+\item Gate-level timing: the gate-level test runs the 18 tests on the hardened netlist (all pass, Section~\ref{sec:runs}), but with zero wire delays; real delays are checked by STA, not by simulation.
 \item Real I/O timing: the memory models answer with zero delay; the pad and board delays
 are checked by STA, not by simulation.
+\item The real flash and PSRAM: the models follow the W25Q128JV and APS6404L data sheets for
+the four commands used, but they are not the vendors' models.
 \item UART receive corner cases: framing errors, overrun (a new byte overwrites an unread
 one), and baud-rate tolerance.
 \item Register numbers x16--x31 (reserved in RV32E; the core aliases them to x0--x15),
@@ -1801,99 +1743,101 @@ Documentation & Tectonic (\LaTeX) & This document \\
 \end{table}
 
 \subsection{Inside a hardening run}\label{sec:flowdetail}
-Figure~\ref{fig:flowdetail} shows the whole path from the RTL to a checked GDS, as it runs
-now that the scan chain is part of the chip. The first two columns run on the laptop: the RTL
-is tested and synthesised, then Fault (\sig{dft/run.sh}) turns the synthesised netlist into the
-scan netlist \sig{src/rv32\_soc\_scan.v}, which is tested and pushed. Fault does not run in CI.
-The other two columns are the LibreLane steps that the \sig{gds} workflow runs in GitHub CI on
-that file. The step numbers are LibreLane's own (the run folders \sig{runs/wokwi/NN-*}); the
-cell counts in the boxes are from the third run (Section~\ref{sec:run3}).
+Figure~\ref{fig:flowdetail} shows the two ways the chip now goes from RTL to a checked GDS,
+with the script or command behind every box. Both start from the same RTL and end with the
+same LibreLane steps and checks; they differ in where the scan chain is put in.
+\begin{itemize}
+\item \textbf{A, Fault} (what \sig{src/} builds, run~8): Fault inserts the chain into the
+synthesised \sig{rv32\_soc} on the laptop (\sig{dft/run.sh}), and the scan netlist
+\sig{src/rv32\_soc\_scan.v} is committed. Fault does not run in CI.
+\item \textbf{B, OpenROAD} (the run~9 trial, now run~9e, Section~\ref{sec:run9}): LibreLane synthesises the
+RTL directly, and OpenROAD inserts the chain after placement (\sig{flow/scan/scan.tcl}).
+\end{itemize}
+In both, LibreLane is stopped after detailed placement (step 34), a script in the LibreLane
+image rewrites the placed design, and LibreLane resumes from the clock tree with step 34's
+state. The CI \sig{gds} job that a push starts runs flow A in one go, without the restructure
+step.
 
-\begin{figure}[!ht]
+\begin{figure}[p]
 \centering
+\def\scr#1{\par\textcolor{blue!55!black}{$\triangleright$\,\sig{#1}}}
+\def\ck#1{\par\textcolor{green!40!black}{\textbf{check}: #1}}
 \begin{tikzpicture}[
-  st/.style={draw,thick,rounded corners=2pt,fill=white,align=left,font=\scriptsize,text width=35mm,inner sep=2.5pt},
-  file/.style={draw,thick,fill=orange!35,align=left,font=\scriptsize,text width=35mm,inner sep=2.5pt,tape,tape bend top=none},
-  hd/.style={font=\scriptsize\bfseries,align=center,text width=39mm},
-  w/.style={->,thick}, >={Stealth[length=1.8mm]}, node distance=3.5mm]
-  % ---- A: laptop, RTL side
-  \node[hd] (ha) at (0,0) {Laptop: RTL\\(before every push)};
-  \node[st,below=5mm of ha] (a1) {\textbf{RTL}: \sig{rv32\_soc.v}, \sig{rv\_core.v}, \sig{spi\_mem.v}, \sig{uart.v}};
-  \node[st,below=of a1] (a2) {\textbf{Lint + RTL tests}: Verilator; 18 cocotb tests vs.\ the ISS (scan stand-in)};
-  \node[st,below=of a2] (a3) {\textbf{Synthesis} of \sig{rv32\_soc}: \sig{synth/run.sh}, Yosys + ABC, SKY130 cells $\rightarrow$ \sig{netlist.v}\\[1pt]\textit{the logic is decided here}};
-  \draw[w] (a1) -- (a2); \draw[w] (a2) -- (a3);
-  % ---- B: Fault
-  \node[hd] (hb) at (4.2,0) {Laptop: Fault 0.10.0\\(\sig{dft/run.sh})};
-  \node[st,below=5mm of hb] (b1) {\textbf{fault cut}: every flip-flop becomes a pseudo input and output};
-  \node[st,below=of b1,dashed] (b2) {\textbf{fault atpg}: scan test patterns; not used by the layout};
-  \node[st,below=of b2] (b3) {\textbf{fault chain}: scan mux per flip-flop, 23 boundary cells, clock mux; Yosys re-synthesis; shift check};
-  \node[file,below=of b3] (b4) {\textbf{\sig{src/rv32\_soc\_scan.v}}: module renamed, \sig{dfrtp\_2}; committed to git};
-  \node[st,below=of b4] (b5) {\textbf{Netlist tests} (\sig{GATES=dft}, \sig{synth}): 18 tests + scan shift; then \sig{git push}};
-  \draw[w] (b1) -- (b2); \draw[w] (b3) -- (b4); \draw[w] (b4) -- (b5);
-  \coordinate (fork) at ($(a3.east)!0.5!(a3.east -| b1.west)$);
-  \draw[thick] (a3.east) -- (fork);
-  \draw[w] (fork) |- (b1.west);
-  \draw[w] (fork) |- (b3.west);
-  % ---- C: CI placement
-  \node[hd] (hc) at (8.4,0) {CI: synthesis, placement\\(cells move)};
-  \foreach \k/\t in {
-    1/{\textbf{06 Synthesis}: \sig{project.v} + \sig{rv32\_soc\_scan.v}; netlist cells kept as given},
-    2/{\textbf{13--22 Floorplan}: 3$\times$2 tiles, rows, taps, power grid},
-    3/{\textbf{25--27 I/O pins} from the TT template},
-    4/{\textbf{28 Global placement}: rough position for every cell},
-    5/{\textbf{32 Repair design}: +1\,408 fanout/slew buffers; cells legalised},
-    6/{\textbf{35 Clock tree}: +249 clock buffers; 201 cells shift},
-    7/{\textbf{37 Timing repair}: +2\,116 buffers; 294 cells shift}} {
-    \ifnum\k=1 \node[st,below=5mm of hc] (c1) {\t};
-    \else \pgfmathtruncatemacro{\p}{\k-1}\node[st,below=of c\p] (c\k) {\t}; \draw[w] (c\p) -- (c\k); \fi }
-  % ---- D: CI routing and sign-off
-  \node[hd] (hd) at (12.6,0) {CI: routing and sign-off\\(cells stay in place)};
-  \foreach \k/\t in {
-    1/{\textbf{39 Global routing}: plans wire paths; nothing moves},
-    2/{\textbf{40--42 Antenna} check and repair},
-    3/{\textbf{44 Detailed routing}: met1--met4 wires; +40 diodes, 32 cells nudged},
-    4/{\textbf{52 Fill}: +10\,472 decap and filler cells},
-    5/{\textbf{54--55 Extraction + STA}: wire RC; 9 corners},
-    6/{\textbf{57--67 GDS, DRC, LVS}: Magic, KLayout, Netgen},
-    7/{\textbf{68--72 Checkers}; then TT precheck and gate-level test (19 tests)}} {
-    \ifnum\k=1 \node[st,below=5mm of hd] (d1) {\t};
-    \else \pgfmathtruncatemacro{\p}{\k-1}\node[st,below=of d\p] (d\k) {\t}; \draw[w] (d\p) -- (d\k); \fi }
-  \draw[w] (b5.east) -- ++(0.22,0) |- (c1.west);
-  \draw[w] (c7.east) -- ++(0.2,0) |- (d1.west);
+  st/.style={draw,thick,rounded corners=2pt,fill=white,align=left,font=\scriptsize,text width=76mm,inner sep=2.5pt},
+  wide/.style={st,text width=164mm},
+  file/.style={st,fill=orange!35},
+  hd/.style={font=\footnotesize\bfseries,align=center,text width=76mm},
+  w/.style={->,thick}, >={Stealth[length=1.8mm]}, node distance=3mm]
+  \coordinate (xa) at (0,0); \coordinate (xb) at (8.8,0);
+  % ---- shared start
+  \node[wide] (rtl) at (4.4,0) {\textbf{RTL}: \sig{rv32\_soc.v}, \sig{rv\_core.v}, \sig{spi\_mem.v}, \sig{uart.v}; lint and 18 cocotb tests against the ISS
+    \scr{verilator --lint-only -Wall \dots;\ \ cd test; make}};
+  \coordinate (r0) at ([yshift=-5mm]rtl.south);
+  % ---- A: Fault
+  \node[hd,anchor=north] (ha) at (r0 -| xa) {A.\ Fault scan chain (\sig{src/}, run~8)};
+  \node[st,below=2mm of ha] (a1) {\textbf{Synthesis} of \sig{rv32\_soc} (no I/O top): Yosys + ABC, timing mapping (\sig{DELAY 1}) $\rightarrow$ \sig{netlist.v}
+    \scr{synth/run.sh, called by dft/run.sh}};
+  \node[st,below=of a1,dashed] (a2) {\textbf{fault cut + fault atpg}: scan test patterns; not used by the layout
+    \scr{dft/run.sh}};
+  \node[st,below=of a2] (a3) {\textbf{fault chain}: scan mux per flip-flop, 29 boundary cells, Yosys re-synthesis; Fault's test clock mux removed
+    \scr{dft/run.sh, dft/drop\_clock\_mux.py}\ck{LEC 2, \sig{flow/lec.sh scan}}};
+  \node[file,below=of a3] (a4) {\textbf{\sig{src/rv32\_soc\_scan.v}}: 837-bit chain, committed; netlist tests
+    \scr{cd test; make GATES=dft}};
+  \node[st,below=of a4] (a5) {\textbf{LibreLane steps 1--34}: synthesis of \sig{project.v} + scan netlist (cells kept), floorplan, power grid, pins, placement, \sig{repair\_design}
+    \scr{flow/harden.sh NAME --to OpenROAD.DetailedPlacement}\ck{LEC 3 and 4, \sig{flow/lec.sh synth | place}}};
+  \node[st,below=of a5,fill=blue!6] (a6) {\textbf{Restructure} (run~8): taps out, \sig{restructure -target area}, taps back, full placement at 0.60, repair
+    \scr{flow/restructure/restructure.tcl, filter\_lib.py}\ck{LEC R, \sig{flow/lec.sh pair}; scan-test check}};
+  % ---- B: OpenROAD
+  \node[hd,anchor=north] (hb) at (r0 -| xb) {B.\ OpenROAD scan chain (run~9e, trial)};
+  \node[st,below=2mm of hb] (b1) {\textbf{Trial top}: the 29 boundary cells written as RTL flip-flops; no scan netlist, no Fault chain
+    \scr{runs/trial/R9/project.v, config\_merged.json}};
+  \node[st,below=of b1] (b2) {\textbf{LibreLane steps 1--34} from RTL: synthesis (\sig{DELAY 1}, 831 flip-flops), floorplan, power grid, pins, placement, \sig{repair\_design}
+    \scr{python -m librelane --to OpenROAD.DetailedPlacement}};
+  \node[st,below=of b2,fill=blue!6] (b3) {\textbf{Stage 1}: restructure, as in run~8
+    \scr{flow/scan/scan.tcl STAGE=1, filter\_lib.py}\ck{LEC R}};
+  \node[st,below=of b3,fill=blue!6] (b4) {\textbf{Stage 2}: \sig{scan\_replace}, \sig{execute\_dft\_plan} (one 829-bit chain), chain moved onto \sig{ui\_in[5]}, \sig{ui\_in[6]}, \sig{uo\_out[7]}; full placement at 0.60, repair with 20\,\% slew margin, no \sig{buf\_1}
+    \scr{flow/scan/scan.tcl STAGE=2}\ck{LEC 4, \sig{flow/scan/functional.py} + \sig{lec.sh pair}; scan-test check; GL scan shift}};
+  \node[st,below=of b4,fill=blue!6] (b5) {\textbf{Upsize} (run~9e): the 58 drivers of the nets still too slow get the next drive strength, placement legalised
+    \scr{flow/scan/upsize.tcl}};
+  \node[st,below=of b5,dashed] (b6) {\textbf{Fix-ups and splice}: chain record repointed, netlists rewritten from the database, placement copied into step 34
+    \scr{scratch fixdft.tcl; flow/scan/write\_netlists.tcl; cp and sed by hand}};
+  \foreach \u/\v in {a1/a2,a2/a3,a3/a4,a4/a5,a5/a6,b1/b2,b2/b3,b3/b4,b4/b5,b5/b6} \draw[w] (\u) -- (\v);
+  \draw[w] (rtl.south -| a1.north) -- (ha.north);
+  \draw[w] (rtl.south -| b1.north) -- (hb.north);
+  % ---- shared end
+  \coordinate (m) at ([yshift=-7mm]a6.south);
+  \node[wide,anchor=north] (c1) at (m -| rtl) {\textbf{LibreLane resumed from step 35}: clock tree, hold repair, global routing, antenna repair, detailed routing, fill, RC extraction, STA in 9 corners, GDS, DRC, LVS
+    \scr{python -m librelane --from OpenROAD.CTS --with-initial-state 34-*/state\_out.json}\ck{LEC 5, \sig{flow/lec.sh route}}};
+  \node[wide,below=of c1] (c2) {\textbf{Sign-off on the laptop}: TT precheck, gate-level test (19 tests), per-step QoR table
+    \scr{flow/check.sh NAME;\ \ flow/qor.py}};
+  \node[st,fill=gray!15,below=5mm of c2.south -| a1] (ra) {\textbf{GDS A} (run~8): 6\,418 cells, 64\,\%; setup slow corner +3.27\,ns};
+  \node[st,fill=gray!15,below=5mm of c2.south -| b1] (rb) {\textbf{GDS B} (run~9e): 5\,813 cells, 58\,\%; setup slow corner +4.38\,ns};
+  \draw[w] (a6.south) -- (a6.south |- c1.north);
+  \draw[w] (b6.south) -- (b6.south |- c1.north);
+  \draw[w] (c1) -- (c2);
+  \draw[w] (c2.south -| ra.north) -- (ra.north);
+  \draw[w] (c2.south -| rb.north) -- (rb.north);
   \begin{scope}[on background layer]
-    \node[fill=soft,rounded corners=3pt,inner sep=3pt,fit=(ha)(a1)(a3)] {};
-    \node[fill=orange!10,rounded corners=3pt,inner sep=3pt,fit=(hb)(b1)(b5)] {};
-    \node[fill=accent!8,rounded corners=3pt,inner sep=3pt,fit=(hc)(c1)(c7)] {};
-    \node[fill=blue!6,rounded corners=3pt,inner sep=3pt,fit=(hd)(d1)(d7)] {};
+    \node[fill=soft,rounded corners=3pt,inner sep=3pt,fit=(rtl)] {};
+    \node[fill=orange!10,rounded corners=3pt,inner sep=3pt,fit=(ha)(a1)(a6)] {};
+    \node[fill=blue!4,rounded corners=3pt,inner sep=3pt,fit=(hb)(b1)(b6)] {};
+    \node[fill=soft,rounded corners=3pt,inner sep=3pt,fit=(c1)(c2)] {};
   \end{scope}
 \end{tikzpicture}
-\caption{\label{fig:flowdetail}From RTL to a checked GDS. Grey: RTL work on the laptop. Orange:
-Fault inserts the scan chain into the synthesised \sig{rv32\_soc}; \sig{fault chain} works on
-the synthesis netlist, while \sig{cut} and \sig{atpg} only produce test patterns
-(dashed). The orange file is what CI builds. Red and blue: the LibreLane steps in CI, with the
-cells added or moved in the third run. Steps not shown only write or check files.}
+\caption{\label{fig:flowdetail}From RTL to a checked GDS, two ways. Left (orange): Fault
+inserts the scan chain before LibreLane; the orange file is committed and is what CI builds.
+Right (light blue): OpenROAD inserts it after placement. Blue boxes are custom OpenROAD steps
+run in the LibreLane image between placement and the clock tree; dashed boxes produce only a
+report, or are not yet a script. Blue lines: the script or command behind each box; green
+lines: the checks run on its output. Grey: shared by both flows.}
 \end{figure}
 
-\textbf{What each part may change.} Every step after synthesis works on the cells that
-synthesis produced; none of them rebuilds the logic (Table~\ref{tab:flowchange}).
-\begin{itemize}
-\item \textbf{Synthesis} is the only step that chooses the logic. From RTL, Yosys and ABC build
-gates with the mapping strategy they are given (Section~\ref{sec:delaymap}). A gate netlist, like \sig{rv32\_soc\_scan.v}, is read as it
-is: in run~3, all but 4 of the 4\,563 cells from synthesis reach the GDS under their own
-names, and only 5 change drive strength.
-\item \textbf{Placement} decides where every cell sits. Global placement spreads the cells
-over the tile; repair adds buffers on long or heavily loaded nets and puts every cell in a
-legal row position. Clock-tree synthesis and timing repair then add buffers and shift a few
-hundred cells to make room.
-\item \textbf{Routing} only draws wires between cells that are already placed. Global routing
-moves nothing; detailed routing nudges a handful of cells (32 in run~3) and adds antenna
-diodes. So the distance between two cells is fixed once placement ends: the two flip-flops
-of run~3's slowest path sit 140\,\textmu m apart, more than half the tile height, and no
-routing step can change that.
-\item \textbf{Sign-off} measures the finished layout: extraction gives the real wire
-resistance and capacitance, STA checks timing in 9 corners, Magic and KLayout write the
-GDS, Magic checks the rules (DRC) and Netgen compares layout and netlist (LVS).
-\end{itemize}
+\textbf{What each part may change.} Every step after synthesis works on the cells synthesis
+produced (Table~\ref{tab:flowchange}). A gate netlist such as \sig{rv32\_soc\_scan.v} is read
+as it is (in run~3 all but 4 of 4\,563 cells reach the GDS under their own names); placement
+fixes where every cell sits; routing only draws wires, so the distance between two cells is
+fixed once placement ends. Only the restructure steps of runs~7 to 9e rebuild logic after
+synthesis.
 
 \begin{table}[htbp]
 \centering
@@ -1904,6 +1848,7 @@ Stage & Builds logic & Adds or resizes cells & Moves cells & Draws wires \\
 \midrule
 Synthesis from RTL (runs 1 and 2) & yes & -- & -- & -- \\
 Synthesis from a netlist (run 3) & no & no & -- & -- \\
+Restructure after placement (runs 7--9e) & yes (ABC) & yes & all, placed again & no \\
 Placement and repair & no & buffers, sizes & all & no \\
 Clock tree, timing repair & no & buffers & a few hundred & no \\
 Routing & no & antenna diodes & a few & yes \\
@@ -1913,10 +1858,61 @@ Fill and sign-off & no & filler only & no & no \\
 \caption{\label{tab:flowchange}What each part of the flow may change.}
 \end{table}
 
-This explains why the scan build is harder to close in timing than run~2: the scan netlist is
-fixed before LibreLane sees it, so whatever logic depth the laptop synthesis chose, the flow
-can only buffer around it. That synthesis is therefore where the speed of the chip is decided
-(Section~\ref{sec:delaymap}).
+\subsection{The original LibreLane flow and the latest flow}\label{sec:flowcompare}
+The project started with the Tiny Tapeout template: one LibreLane run in CI, from RTL to GDS,
+with the template's settings. The latest flow (flow~B of Figure~\ref{fig:flowdetail}, run~9e)
+keeps LibreLane's steps 1--34 and 35 onwards unchanged and puts a custom OpenROAD step between
+them (Table~\ref{tab:flowcompare}).
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}lLL@{}}
+\toprule
+ & Original LibreLane flow (template) & Latest flow (run~9e) \\
+\midrule
+Where it runs & CI, one command (\sig{tt\_tool.py --harden}) & laptop: LibreLane to step 34, custom step in the LibreLane image, LibreLane resumed from step 35 \\
+Synthesis & from RTL, ABC script \sig{AREA 0} (smallest area, ignores the clock) & from RTL, \sig{DELAY 1} (Section~\ref{sec:delaymap}) \\
+Scan chain & none & OpenROAD \sig{scan\_replace} + \sig{execute\_dft\_plan}, moved onto the test pins \\
+Logic after placement & kept as synthesised & \sig{restructure -target area} (Section~\ref{sec:run58}) \\
+Placement & one global placement at 0.60 & a second full placement at 0.60 after scan insertion \\
+Design repair & \sig{repair\_design}, 20\,\% slew and capacitance margin & the same margins; delay cells, \sig{buf\_1} and \sig{clkbuf\_1} banned as fanout buffers; slow drivers upsized (\sig{upsize.tcl}) \\
+Hold margins & 0.1\,ns after placement, 0.05\,ns after global routing & 0.05 and 0\,ns (fewer hold buffers) \\
+Clock tree to GDS & LibreLane & LibreLane, unchanged \\
+Checks & sign-off STA, DRC, LVS, antenna; precheck and gate-level test & the same, plus LEC~R, 4 and 5, a scan-test check and the gate-level scan shift \\
+\bottomrule
+\end{tabularx}
+\caption{\label{tab:flowcompare}What the latest flow changes. KLayout DRC and XOR stay off,
+as in the template.}
+\end{table}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+ & Run 2 & Run 6 & Run 9e \\
+\midrule
+Flow & original & original steps & latest \\
+Design & 1-bit SPI, no scan & quad SPI, Fault scan & quad SPI, OpenROAD scan \\
+Utilisation & 56\,\% & -- & 58\,\% \\
+Setup slack, slow corner & +2.29\,ns & -- & +4.38\,ns \\
+Detailed routing & finished & stopped near 7\,200 violations & 3.2\,min, 0 violations \\
+DRC / LVS / antenna & 0 / 0 / 0 & -- & 0 / 0 / 0 \\
+Scan test & no & yes & yes \\
+\bottomrule
+\end{tabular}
+\caption{\label{tab:flowresult}The original flow on the first design (run~2) and on the current
+design (run~6), against the latest flow (run~9e).}
+\end{table}
+
+On the first design the original flow was enough. On the current one, with quad SPI and a scan
+chain, its layout does not route (run~6): routing was solved by restructuring and placing
+again (run~8), and the OpenROAD scan then removed Fault's separate multiplexers (run~9e), so
+the chip with quad SPI and scan fills about as much of the tile as run~2's design without
+scan (58 against 56\,\%). The price is a flow that is no
+longer one command: the custom step and the splice into LibreLane's step~34 are run by hand
+(Figure~\ref{fig:flowdetail}), and CI still runs only the original flow.
 
 \subsection{Running the flow on the laptop}\label{sec:localflow}
 \begin{sloppypar}
@@ -1947,11 +1943,54 @@ and Verilog checks; and gdstk has no Linux arm64 build, so the precheck's Python
 Mac and \sig{flow/shim-docker} sends each magic and KLayout call into the container. CI still
 runs the same jobs on every push.
 
+Three bugs in the scripts came up during runs 5--8 and are fixed: \sig{--docker-no-tty} must
+come before \sig{--dockerized}; a new run without \sig{--from} now starts from an empty
+\sig{runs/wokwi}, because LibreLane numbered a new run's steps after the old run's folders;
+and \sig{flow/check.sh} writes the missing \sig{pdk.json} from \sig{resolved.json} for runs
+resumed with \sig{--from}, or the gate-level test looks for the PDK in an empty path. A run
+resumed with \sig{--from} must also pass \sig{--with-initial-state}: without it LibreLane
+takes the newest \sig{state\_out.json} by file time, and one run~7 attempt resumed from the
+wrong step.
+
+\subsection{Checks between steps}\label{sec:checks}
+The simulation tests run only at the two ends of the flow: on the RTL and on the final
+netlist. Two kinds of check now run between the steps, so a netlist that changed in the wrong
+way is caught where it changed (Table~\ref{tab:checks}, Figure~\ref{fig:flowdetail}).
+
+\textbf{Formal equivalence (LEC).} \sig{flow/lec.sh} proves that two netlists give the same
+outputs for every input and state, with Yosys's \sig{equiv\_*} passes and the SKY130 Liberty
+cell functions. Flip-flops that exist in both netlists are matched by instance name and cut
+(Q becomes an input, D an output, \sig{flow/lec\_prep.py}), so each proof is combinational,
+complete, and takes a few minutes. A planted bug (one \sig{or2} changed to \sig{and2} in a
+placed netlist) gives NOT PROVEN with the 4 failing points all on that cell.
+
+\textbf{Scan-test check.} Test patterns are generated again for the placed netlist, as a check
+that the logic rewritten after placement can still be tested through the scan chain. The
+gate-level scan-shift test checks the chain itself.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}llLr@{}}
+\toprule
+Check & Command & Compares & Run~8 \\
+\midrule
+LEC 2 & \sig{lec.sh scan} & synthesised \sig{rv32\_soc} $\equiv$ scan netlist with \sig{test} = \sig{shift} = 0 & 825 points \\
+LEC 3 & \sig{lec.sh synth RUN} & \sig{project.v} + scan netlist $\equiv$ LibreLane synthesis (whole chip) & 26\,625 \\
+LEC 4 & \sig{lec.sh place RUN} & LibreLane synthesis $\equiv$ post-placement & 26\,685 \\
+LEC R & \sig{lec.sh pair} & LibreLane synthesis $\equiv$ restructured placement & 2\,568 \\
+LEC 5 & \sig{lec.sh route RUN} & post-placement $\equiv$ post-route & 25\,348 \\
+\bottomrule
+\end{tabularx}
+\caption{\label{tab:checks}Checks between the steps. Every LEC on run~8 is EQUIVALENT; the
+last column gives the compare points. LEC~1 (RTL $\equiv$ synthesis) is not written yet.}
+\end{table}
+
 %=====================================================================
 \section{Design for test (scan chain)}\label{sec:dft}
 A fabricated chip can have manufacturing defects: a wire shorted to ground or supply, so a
 gate output is stuck at 0 or 1. Functional tests through the pins find few of them, because
-most of the 801 flip-flops cannot be set or read from outside. \emph{Scan} fixes this: a
+most of the 808 flip-flops cannot be set or read from outside. \emph{Scan} fixes this: a
 multiplexer in front of every flip-flop lets the flip-flops form one long shift register in
 test mode. A tester shifts a pattern in, clocks the chip once in normal mode to capture the
 logic's response, and shifts the result out. \emph{ATPG} (automatic test-pattern generation)
@@ -1964,10 +2003,10 @@ scan-chained gate netlist that \sig{dft/run.sh} writes from the RTL.
 \begin{figure}[htbp]
 \centering
 \begin{tikzpicture}[x=1cm,y=1cm,font=\small,
-  mux/.style={draw,thick,fill=black!8,rounded corners=2pt,minimum height=1.1cm,minimum width=0.45cm,inner sep=0pt},
+  mux/.style={minimum height=1.1cm,minimum width=0.5cm,inner sep=0pt},
   ff/.style={draw,thick,fill=pink!40,minimum width=0.9cm,minimum height=1.1cm}]
   \foreach \i/\x in {1/0,2/4.2,3/8.4} {
-    \node[mux] (m\i) at (\x,0) {};
+    \node[mux] (m\i) at (\x,0) {}; \muxR[black!8]{m\i}
     \node[ff,right=0.45cm of m\i] (f\i) {FF};
     \draw[->] (m\i.east) -- (f\i.west);
     \draw[<-] ([yshift=0.28cm]m\i.west) -- ++(-0.8,0) node[pos=0.6,above,font=\scriptsize] {D\textsubscript{\i}};
@@ -1979,7 +2018,7 @@ scan-chained gate netlist that \sig{dft/run.sh} writes from the RTL.
   \draw[<-] ([yshift=-0.28cm]m1.west) -- ++(-0.8,0) node[left] {\sig{sin}};
   \draw[->] ([xshift=0.2cm]f1.east) |- ++(0,-1.2) -| ([xshift=-0.4cm,yshift=-0.28cm]m2.west) -- ([yshift=-0.28cm]m2.west);
   \draw[->] ([xshift=0.2cm]f2.east) |- ++(0,-1.2) -| ([xshift=-0.4cm,yshift=-0.28cm]m3.west) -- ([yshift=-0.28cm]m3.west);
-  \draw[->,dashed] ([xshift=0.2cm]f3.east) |- ++(0,-1.2) -- ++(0.9,0) node[right] {\dots\ 824 cells \dots\ \sig{sout}};
+  \draw[->,dashed] ([xshift=0.2cm]f3.east) |- ++(0,-1.2) -- ++(0.9,0) node[right] {\dots\ 837 cells \dots\ \sig{sout}};
 \end{tikzpicture}
 \caption{\label{fig:scan}Scan chain. With \sig{shift} = 0 each flip-flop loads its normal
 input D; with \sig{shift} = 1 it loads the previous flip-flop's output, so the chain shifts
@@ -1988,102 +2027,252 @@ one bit per clock from \sig{sin} to \sig{sout}.}
 
 \subsection{What the scan chain adds to the chip}\label{sec:dftadds}
 Figure~\ref{fig:dftadds} shows everything that scan adds around the unchanged CPU logic.
-Fault adds four things in \sig{rv32\_soc\_scan.v}: a scan multiplexer in front of each of
-the 801 flip-flops; a clock multiplexer (\sig{test ? tck : clk}), which changes nothing here
-because \sig{tck} is the system clock; 9 input cells, each a flip-flop and two multiplexers,
-on \sig{ui\_in[7:0]} and \sig{spi\_miso}; and 14 output cells, each a flip-flop and a
-multiplexer, on \sig{uo}, the SPI outputs and \sig{bus\_en}. \sig{project.v} adds the
+Fault adds three things in \sig{rv32\_soc\_scan.v}: a scan multiplexer in front of each of
+the 808 flip-flops; 12 input cells, each a flip-flop and two multiplexers,
+on \sig{ui\_in[7:0]} and the quad SPI data inputs \sig{spi\_sd\_in[3:0]}; and 17 output
+cells, each a flip-flop and a multiplexer, on \sig{uo}, SCK, the three chip selects, the four
+SPI data outputs and their drive enable \sig{spi\_sd\_oe}. Fault also adds a clock
+multiplexer (\sig{test ? tck : clk}); \sig{dft/drop\_clock\_mux.py} deletes it again
+(revision 0.32). \sig{tck} is the system clock here, so the multiplexer changed nothing
+logically, but the clock-tree tool saw its output as a second clock: 0.74\,ns of skew between
+the two trees and 378 hold-violating endpoints in a trial, against 46 without it. LEC~2
+(Section~\ref{sec:checks}) proves the netlist without it equivalent. \sig{project.v} adds the
 \sig{test\_mode} flip-flop, which loads \sig{ui\_in[7]} only while \sig{rst\_n} is low, an
 AND gate that lets \sig{ui\_in[6]} act as \sig{shift} only in test mode, and a multiplexer
-that puts \sig{sout} on \sig{uo\_out[7]} in test mode.
+that puts \sig{sout} on \sig{uo\_out[7]} in test mode. It also holds the reset register
+\sig{rst\_n\_q}, outside the chain.
+
+\textbf{The reset stays out of the chain.} All the logic uses a synchronous reset,
+\sig{if (!rst\_n\_q)}, from a register that samples the \sig{rst\_n} pin once. Until
+revision 0.26 that register sat inside \sig{rv32\_soc} and became a link of the chain like
+any other flip-flop. That broke two rules of scan test: the reset must stay inactive while
+the chain shifts, and the outputs must not toggle at random. Shifted data put the logic into
+reset during about half of the capture clocks, and the same register drove \sig{uio\_oe}, so the SPI pins
+switched between input and output while shifting. Fault cannot leave a single flip-flop out
+of the chain, so the register moved into \sig{project.v}, which Fault does not see.
+\sig{rv32\_soc} now receives the registered reset on its \sig{rst\_n} port. In normal
+operation nothing changes, including the one-clock delay. In test mode the tester holds
+\sig{rst\_n} high, so \sig{rst\_n\_q} stays 1, the logic never resets and \sig{uio\_oe}
+stays fixed. The chain lost one flip-flop and one output cell (\sig{bus\_en}). Re-synthesis also showed
+an X in two gate-level tests: the UART receive counter \sig{rx\_cnt} had no reset, which the
+RTL never notices, so it is now reset with the rest of the UART.
+
+\textbf{Quad SPI in the chain (revision 0.30).} Quad SPI brings in all four data lines
+instead of MISO alone and sends out four data lines plus their drive enable, so the boundary
+grows from 22 to 29 cells (12 in, 17 out); \sig{spi\_mem} gains 8 flip-flops (boot counter,
+transfer flags, \sig{last}, the drive enable), so the chain is 808 + 29 = 837 cells.
+In test mode the drive enable is just another captured output: the CPU logic keeps driving
+\sig{uio\_oe} through \sig{project.v}, so SD0--SD3 switch direction as the shifted data
+dictates, which is why the Pmod should be unplugged during a scan test.
 
 \begin{figure}[htbp]
 \centering
 \resizebox{\linewidth}{!}{%
-\begin{tikzpicture}[x=1cm,y=1cm,font=\scriptsize,>=Stealth,
-  blk/.style={draw,thick,rounded corners=2pt,align=center,inner sep=3pt},
-  fault/.style={blk,draw=orange!80!black,fill=orange!15},
-  wrap/.style={blk,draw=blue!60!black,fill=blue!8},
-  core/.style={blk,fill=black!6},
+\begin{tikzpicture}[x=1cm,y=1cm,font=\scriptsize,>={Stealth[length=1.8mm]},
+  mx/.style={inner sep=0pt,minimum width=0.55cm,minimum height=0.9cm},
+  w/.style={->,thick},
   scanp/.style={->,very thick,orange!85!black},
   ctl/.style={->,blue!60!black},
-  pin/.style={font=\scriptsize\ttfamily}]
-  % outer boxes
-  \draw[blue!60!black,dashed,rounded corners] (0.9,-1.15) rectangle (15.6,7.75);
-  \node[anchor=north east,blue!60!black,font=\scriptsize\bfseries] at (15.55,7.7) {project.v (chip top)};
-  \draw[orange!80!black,dashed,rounded corners] (3.7,-0.6) rectangle (12.6,6.3);
-  \node[anchor=north west,orange!80!black,font=\scriptsize\bfseries] at (3.75,6.25) {rv32\_soc\_scan.v (written by Fault)};
-  % pins left
-  \node[pin,anchor=east] (p7) at (0.8,6.6) {ui\_in[7]};
-  \node[pin,anchor=east] (p6) at (0.8,5.6) {ui\_in[6]};
-  \node[pin,anchor=east] (p5) at (0.8,4.6) {ui\_in[5]};
-  \node[pin,anchor=east,align=right] (pin) at (0.8,2.6) {ui\_in[7:0]\\spi\_miso};
-  \node[pin,anchor=east] (pclk) at (0.8,-0.2) {clk};
-  % project.v: test-mode strap and shift gate
-  \node[wrap,minimum width=1.5cm] (tm) at (2.3,6.6) {test\_mode\\FF};
-  \node[font=\tiny,blue!60!black,anchor=south,align=center] at (tm.north) {loads only\\while rst\_n = 0};
-  \node[wrap,minimum width=0.7cm] (and) at (2.3,5.0) {\&};
-  \draw[->] (p7) -- (tm);
-  \draw[->] (p6) -- (1.6,5.6) |- (and.west);
-  \draw[ctl] (tm.south) -- (and.north);
-  \draw[blue!60!black] (tm.east) -- (3.3,6.6);
-  \fill[blue!60!black] (3.3,6.6) circle (1.4pt);
-  \draw[ctl] (3.3,6.6) -- (3.3,7.15) -| (14.4,5.75);
-  \node[font=\tiny,blue!60!black,above] at (9.0,7.15) {test\_mode};
-  \draw[ctl] (3.3,6.6) -- (3.3,5.3) -- (3.7,5.3);
-  \draw[ctl] (and.east) -- (3.7,5.0);
-  \node[font=\tiny,blue!60!black,anchor=west] at (3.75,5.3) {test};
-  \node[font=\tiny,blue!60!black,anchor=west] at (3.75,5.0) {shift};
-  \node[font=\tiny,blue!60!black,anchor=west] at (4.35,5.15) {$\rightarrow$ all 824 scan muxes, the clock mux};
-  % fault: input cells
-  \node[fault,minimum width=1.9cm,minimum height=1.6cm] (ib) at (5.0,2.6) {9 input cells\\[1pt]FF + mux\\[1pt]CPU reads\\test ? cell : pin};
-  \draw[->,thick] (pin) -- (ib);
-  % core
-  \node[core,minimum width=3.2cm,minimum height=3.2cm] (cpu) at (8.0,2.6) {};
-  \node[align=center] at (8.0,3.65) {\textbf{CPU logic} (rv32\_soc)\\core, SPI, UART, timer};
-  \node[fault,minimum width=2.8cm] (sc) at (8.0,2.2) {801 flip-flops,\\each with a scan mux};
-  \node[fault,minimum width=1.6cm] (cm) at (8.0,-0.2) {test ? tck : clk};
-  \draw[->] (cm) -- (sc) node[pos=0.45,left,font=\tiny] {clock};
-  \draw[->] (pclk) -- (cm.west) node[pos=0.35,above,font=\tiny] {clk, also used as tck};
-  \draw[->,thick] ([yshift=0.4cm]ib.east) -- ([yshift=0.4cm]ib.east -| cpu.west);
-  % output cells
-  \node[fault,minimum width=1.9cm,minimum height=1.6cm] (ob) at (11.2,1.8) {14 output cells\\[1pt]FF + mux\\[1pt]capture only};
-  % outputs
-  \draw[->,thick] (cpu.east |- 0,3.4) -- (15.75,3.4) node[pin,anchor=west,align=left] {uo\_out[6:0]\\spi\_*, bus\_en};
-  \fill (10.0,3.4) circle (1.5pt);
-  \draw[->] (10.0,3.4) -- (10.0,2.3) -- (ob.west |- 0,2.3);
-  \node[wrap,minimum width=0.6cm,minimum height=1.0cm] (om) at (14.4,5.25) {};
-  \node[font=\tiny] at ([xshift=0.13cm,yshift=0.27cm]om.west) {0};
-  \node[font=\tiny] at ([xshift=0.13cm,yshift=-0.27cm]om.west) {1};
-  \draw[->,thick] (cpu.east |- 0,4.0) -- (13.6,4.0) |- ([yshift=0.27cm]om.west) node[pos=0.75,above,font=\tiny] {uo[7]};
-  \draw[->,thick] (om.east) -- (15.75,5.25) node[pin,anchor=west] {uo\_out[7]};
-  % scan path
-  \draw[scanp] (p5) -- (5.0,4.6) node[pos=0.6,above,font=\tiny] {sin} -- (ib.north);
-  \draw[scanp] ([yshift=-0.4cm]ib.east) -- (sc.west);
-  \draw[scanp] (sc.east) -- ++(0.3,0) |- ([yshift=-0.45cm]ob.west);
-  \draw[scanp] (ob.east) -- (13.0,1.8) |- ([yshift=-0.27cm]om.west) node[pos=0.55,above,font=\tiny] {sout};
-  % legend
-  \node[anchor=west,font=\tiny] at (1.0,-0.9) {\tikz\draw[scanp](0,0)--(0.5,0); scan chain (824 bits)
-    \quad \tikz\fill[orange!15,draw=orange!80!black](0,0) rectangle (0.3,0.2); added by Fault
-    \quad \tikz\fill[blue!8,draw=blue!60!black](0,0) rectangle (0.3,0.2); added in project.v};
+  pin/.style={font=\scriptsize\ttfamily},
+  note/.style={font=\tiny,text=mute,align=center}]
+% D flip-flop without reset: \sff{name}{position}{fill}; D and Q at +0.25, clock at -0.3
+\newcommand{\sff}[3]{%
+  \node[draw,thick,fill=#3,minimum width=0.9cm,minimum height=1.1cm] (#1) at (#2) {};
+  \node[anchor=west,inner sep=2pt] at ($(#1.west)+(0,0.25)$) {D};
+  \node[anchor=east,inner sep=2pt] at ($(#1.east)+(0,0.25)$) {Q};
+  \draw[thick] ($(#1.west)+(0,-0.15)$) -- ($(#1.west)+(0.16,-0.3)$) -- ($(#1.west)+(0,-0.45)$);}
+\newcommand{\mlab}[3]{% mux, top label, bottom label
+  \node[font=\tiny,anchor=west,inner sep=1pt] at ($(#1.west)+(0,0.25)$) {#2};
+  \node[font=\tiny,anchor=west,inner sep=1pt] at ($(#1.west)+(0,-0.25)$) {#3};}
+% ---------------- outer boxes ----------------
+\draw[blue!60!black,dashed,rounded corners] (0.9,-1.55) rectangle (16.0,8.25);
+\node[anchor=north east,blue!60!black,font=\scriptsize\bfseries] at (15.95,8.2) {project.v (chip top)};
+\draw[orange!80!black,dashed,rounded corners] (5.3,-1.05) rectangle (13.6,6.7);
+\node[anchor=north east,orange!80!black,font=\scriptsize\bfseries] at (13.55,6.65) {rv32\_soc\_scan.v (written by Fault)};
+% ---------------- pins ----------------
+\node[pin,anchor=east] (p7)  at (0.8,6.75) {ui\_in[7]};
+\node[pin,anchor=east] (prs) at (0.8,6.1)  {rst\_n};
+\node[pin,anchor=east] (p6)  at (0.8,5.47) {ui\_in[6]};
+\node[pin,anchor=east] (p5)  at (0.8,4.0)  {ui\_in[5]};
+\node[pin,anchor=east,align=right] (pin) at (0.8,2.75) {ui\_in[7:0]\\spi\_sd\_in[3:0]};
+\node[pin,anchor=east] (pclk) at (0.8,-0.35) {clk};
+% ---------------- test_mode register (project.v:57) ----------------
+\node[mx] (tmM) at (1.9,7.0) {}; \muxR[blue!8]{tmM} \mlab{tmM}{1}{0}
+\sff{tmF}{3.4,7.0}{blue!8}
+\sff{rqF}{2.45,3.3}{blue!8}
+\node[note,anchor=north] at (rqF.south) {rst\_n\_q\\not in the chain};
+\node[note,anchor=north] at ($(tmF.south)+(0.05,-0.02)$) {test\_mode\\not in the chain};
+\draw[w] (p7) -- ($(tmM.west)+(0,-0.25)$);
+\draw[ctl] (prs) -| (tmM.south);
+\node[font=\tiny,blue!60!black,anchor=west,inner sep=1pt] at (1.95,6.3) {select};
+% reset register rst_n_q, outside the chain
+\fill (1.15,6.1) circle (1.5pt);
+\draw[w] (1.15,6.1) |- ($(rqF.west)+(0,0.25)$);
+\draw[w] ($(rqF.east)+(0,0.25)$) -- (8.6,3.55);
+\node[font=\tiny,anchor=south west,inner sep=1pt] at (3.15,3.55) {rst\_n\_q (reset)};
+\draw[<-,thick] ($(rqF.west)+(0,-0.3)$) -- ++(-0.25,0) node[left,font=\tiny,inner sep=1pt] {clk};
+\draw[w] (tmM.east) -- (2.6,7.0) |- ($(tmF.west)+(0,0.25)$);
+\draw[<-,thick] ($(tmF.west)+(0,-0.3)$) -- ++(-0.25,0) node[left,font=\tiny,inner sep=1pt] {clk};
+% Q: feedback (hold when rst_n = 1) and the test_mode net
+\draw[thick] ($(tmF.east)+(0,0.25)$) -- (4.1,7.25);
+\fill[blue!60!black] (4.1,7.25) circle (1.5pt);
+\draw[w] (4.1,7.25) -- (4.1,7.85) -- (1.35,7.85) -- (1.35,7.25) -- ($(tmM.west)+(0,0.25)$);
+\draw[ctl,thick] (4.1,7.25) -- (14.9,7.25) -- (14.9,4.8);
+\node[font=\tiny,blue!60!black,above] at (10.4,7.25) {test\_mode, the \sig{test} input of the scan netlist};
+% ---------------- shift = test_mode AND ui_in[6] ----------------
+\node[and gate US,draw=blue!60!black,thick,fill=blue!8,minimum height=0.55cm,minimum width=0.7cm] (and) at (4.85,5.6) {};
+\fill[blue!60!black] (4.4,7.25) circle (1.5pt);
+\draw[ctl] (4.4,7.25) |- (and.input 1);
+\draw[w] (p6) -- (and.input 2 -| 1.3,0) |- (and.input 2);
+\draw[ctl,thick] (and.output) -- (8.3,5.6) -- (8.3,3.15) -- (9.5,3.15) -- (9.5,2.47);
+\node[font=\tiny,blue!60!black,anchor=south west] at (5.4,5.6) {shift};
+% ---------------- input cells ----------------
+\node[mx] (imM) at (7.6,2.5) {}; \muxR[orange!15]{imM} \mlab{imM}{0}{1}
+\node[note,anchor=north] at ($(imM.south)+(0.1,-0.02)$) {$\times$12};
+\sff{icF}{6.4,1.7}{orange!15}
+\node[note,anchor=north] at (icF.south) {12 input\\FFs};
+\draw[w] (pin) -- ($(imM.west)+(0,0.25)$);
+\draw[ctl] (7.6,7.25) -- (imM.north);
+\fill[blue!60!black] (7.6,7.25) circle (1.5pt);
+\node[font=\tiny,blue!60!black,anchor=west] at (7.62,3.25) {test};
+\draw[w] (imM.east) -- (8.6,2.5);
+% ---------------- CPU logic with its 808 scan flip-flops ----------------
+\begin{scope}[on background layer]\draw[thick,fill=black!6,rounded corners=2pt] (8.6,0.2) rectangle (11.6,5.0);\end{scope}
+\node[align=center,font=\tiny] at (10.1,4.6) {\textbf{CPU logic} (rv32\_soc)\\core, SPI, UART, timer};
+\node[mx] (smM) at (9.5,2.0) {}; \muxR[orange!15]{smM} \mlab{smM}{0}{1}
+\sff{smF}{10.6,2.0}{orange!15}
+\node[note,anchor=south] at (10.65,2.85) {808 flip-flops,\\each with\\a scan mux};
+\draw[<-,thick] ($(smM.west)+(0,0.25)$) -- ++(-0.3,0) node[above,font=\tiny,inner sep=1pt] {logic};
+\draw[w] (smM.east) -- (9.95,2.0) |- ($(smF.west)+(0,0.25)$);
+\node[font=\tiny,blue!60!black,anchor=south west,inner sep=1pt] at (9.52,2.6) {shift};
+% CPU outputs
+\draw[w] (11.6,3.6) -- (16.1,3.6) node[pin,anchor=west,align=left] {uo\_out[6:0]\\uio (SPI)};
+% ---------------- output cells ----------------
+\sff{ocF}{12.5,1.6}{orange!15}
+\node[note,anchor=north] at (ocF.south) {17 output\\FFs, capture\\only};
+% ---------------- sout mux (project.v:76) ----------------
+\node[mx] (om) at (14.9,4.3) {}; \muxR[blue!8]{om} \mlab{om}{0}{1}
+\draw[w] (om.east) -- (16.1,4.3) node[pin,anchor=west] {uo\_out[7]};
+\draw[w] (11.6,4.55) -- ($(om.west)+(0,0.25)$) node[pos=0.5,above,font=\tiny] {uo[7]};
+% ---------------- clock mux ----------------
+\draw[w] (pclk) -- (9.9,-0.35) node[pos=0.45,below,font=\tiny] {clk, also used as tck (Fault's clock mux removed)} |- ($(smF.west)+(0,-0.3)$);
+\node[font=\tiny,anchor=west] at (10.0,0.0) {clock of all 837 FFs};
+% ---------------- scan chain ----------------
+\draw[scanp] (p5) -- (5.6,4.0) node[pos=0.6,above,font=\tiny] {sin} -- (5.6,1.95) -- ($(icF.west)+(0,0.25)$);
+\draw[very thick,orange!85!black] ($(icF.east)+(0,0.25)$) -- (7.1,1.95);
+\fill[orange!85!black] (7.1,1.95) circle (1.7pt);
+\draw[->,thick] (7.1,1.95) |- ($(imM.west)+(0,-0.25)$);
+\draw[scanp] (7.1,1.95) -- (7.1,0.75) -- (9.0,0.75) |- ($(smM.west)+(0,-0.25)$);
+\draw[scanp] ($(smF.east)+(0,0.25)$) -- (11.35,2.25) |- ($(ocF.west)+(0,0.25)$);
+\draw[scanp] ($(ocF.east)+(0,0.25)$) -- (14.1,1.85) |- ($(om.west)+(0,-0.25)$);
+\node[font=\tiny,orange!85!black,anchor=south] at (14.37,4.05) {sout};
+% ---------------- legend ----------------
+\node[anchor=west,font=\tiny] at (1.0,-1.32) {\tikz\draw[scanp](0,0)--(0.5,0); scan chain (837 bits)
+  \quad \tikz\draw[ctl,thick](0,0)--(0.5,0); test-mode control
+  \quad \tikz\fill[orange!15,draw=orange!80!black](0,0) rectangle (0.3,0.2); added by Fault
+  \quad \tikz\fill[blue!8,draw=blue!60!black](0,0) rectangle (0.3,0.2); added in project.v};
 \end{tikzpicture}%
 }
 \caption{\label{fig:dftadds}What scan adds to the chip. Orange: added by Fault; blue: added
-in \sig{project.v}; grey: the CPU logic, unchanged. The thick orange line is the 824-bit
-scan chain.}
+in \sig{project.v}; grey: the CPU logic, unchanged. One symbol stands for each group of cells
+($\times$12, 808, 17); Figure~\ref{fig:bscells} shows the input and output cells in full.
+\sig{test\_mode} reloads \sig{ui\_in[7]} on every clock while \sig{rst\_n} = 0 and holds its
+value after. It drives \sig{test}, which only switches the 12 input multiplexers;
+\sig{shift} switches the 837 scan multiplexers. \sig{rst\_n\_q} gives the
+logic its synchronous reset and sets \sig{uio\_oe}; it is not in the chain.}
 \end{figure}
 
-\textbf{Does test mode block GPIO?} Not in normal operation. When \sig{ui\_in[7]} is low
-during reset, \sig{test\_mode} is 0 until the next reset: every input multiplexer passes
-the pin, \sig{shift} is held at 0 by the AND gate, \sig{uo\_out[7]} shows GPIO bit~7, and
-\sig{ui\_in[7:5]} read as ordinary GPIO inputs (Table~\ref{tab:dftpins}). The only rule
-for a board is that \sig{ui\_in[7]} must be low while reset is held. In test mode the chip
-is not running a program: the CPU reads the input cells instead of all nine input pins,
-\sig{ui\_in[7:5]} and \sig{uo\_out[7]} carry the scan signals, and the other outputs still
-follow the CPU. The cost in normal operation is a multiplexer delay on every input and the
-fixed meaning of \sig{ui\_in[7]} during reset. The random tests first failed on the chained
-netlist because they drove random values, bit~7 included, during reset; the testbench now
-holds bit~7 low until reset is released.
+\textbf{Entering and leaving test mode.} Figure~\ref{fig:testentry} shows the pin sequence
+a tester drives. (1) Hold \sig{rst\_n} low with \sig{ui\_in[7]} high; on the first clock
+\sig{test\_mode} loads the 1 and \sig{uo\_out[7]} switches to \sig{sout}. (2) Release
+\sig{rst\_n} while \sig{ui\_in[7]} is still high; from then on \sig{test\_mode} holds and
+\sig{ui\_in[7]} is ignored. \sig{rst\_n} stays high for the rest of the test, so \sig{rst\_n\_q} is 1 one
+clock after the release and the logic stays out of reset. (3) With
+\sig{ui\_in[6]} = 1, each clock shifts one bit from \sig{ui\_in[5]} into the chain and one
+bit out on \sig{uo\_out[7]}; 837 clocks load a full pattern. (4) One clock with
+\sig{ui\_in[6]} = 0 is a normal clock: every flip-flop captures the response of the logic.
+(5) Shifting again for 837 clocks reads the response out while the next pattern goes in.
+(6) To leave, pull \sig{rst\_n} low with \sig{ui\_in[7]} low: \sig{test\_mode} returns to 0
+on the next clock and the chip starts normally after reset.
+
+\begin{figure}[htbp]
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[x=1cm,y=1cm,font=\scriptsize,>={Stealth[length=1.6mm]}]
+\def\hi{0.22}
+% signal names
+\foreach \y/\n in {0/clk, -0.8/rst\_n, -1.6/ui\_in[7], -2.4/test\_mode,
+                   -3.2/{ui\_in[6] = shift}, -4.0/{ui\_in[5] = sin}, -4.8/{uo\_out[7]},
+                   -5.6/{rst\_n\_q (inside)}}
+  \node[anchor=east,font=\scriptsize\ttfamily] at (-0.15,\y) {\n};
+% clock: low half then high half, rising edge at t+0.25
+\foreach \t in {0,0.5,1.0,1.5,2.0,2.5,3.0,3.5,4.0,4.5,5.7,6.2,6.7,7.2,7.7,8.2,9.4,9.9,10.4,10.9,11.4,11.9}
+  \draw[thick] (\t,-\hi) -- (\t+0.25,-\hi) -- (\t+0.25,\hi) -- (\t+0.5,\hi) -- (\t+0.5,-\hi);
+% rst_n
+\draw[thick] (0,-0.8-\hi) -- (2.1,-0.8-\hi) -- (2.1,-0.8+\hi) -- (10.5,-0.8+\hi) -- (10.5,-0.8-\hi) -- (12.4,-0.8-\hi);
+% ui_in[7]: strap high through reset release, ignored, then low before the exit reset
+\draw[thick] (0,-1.6+\hi) -- (2.6,-1.6+\hi);
+\busseg{2.6}{5.0}{-1.6}{\textcolor{mute}{ignored}}
+\busseg{5.7}{8.7}{-1.6}{\textcolor{mute}{ignored}}
+\busseg{9.4}{10.1}{-1.6}{}
+\draw[thick] (10.1,-1.6-\hi) -- (12.4,-1.6-\hi);
+% test_mode
+\fill[black!15] (0,-2.4-\hi) rectangle (0.25,-2.4+\hi);
+\node[font=\tiny] at (0.125,-2.4) {X};
+\draw[thick] (0.25,-2.4-\hi) -- (0.25,-2.4+\hi) -- (10.65,-2.4+\hi) -- (10.65,-2.4-\hi) -- (12.4,-2.4-\hi);
+% shift
+\draw[thick] (0,-3.2-\hi) -- (3.0,-3.2-\hi) -- (3.0,-3.2+\hi) -- (6.7,-3.2+\hi) -- (6.7,-3.2-\hi)
+  -- (7.2,-3.2-\hi) -- (7.2,-3.2+\hi) -- (10.4,-3.2+\hi) -- (10.4,-3.2-\hi) -- (12.4,-3.2-\hi);
+% sin
+\draw[thick,mute] (0,-4.0) -- (3.0,-4.0);
+\busseg{3.0}{5.0}{-4.0}{bit 836, \dots}
+\busseg{5.7}{6.7}{-4.0}{\dots\ 0}
+\draw[thick,mute] (6.7,-4.0) -- (7.2,-4.0);
+\busseg{7.2}{8.7}{-4.0}{next}
+\busseg{9.4}{10.4}{-4.0}{\dots}
+\draw[thick,mute] (10.4,-4.0) -- (12.4,-4.0);
+% uo_out[7]
+\fill[black!15] (0,-4.8-\hi) rectangle (0.25,-4.8+\hi);
+\busseg{0.25}{3.0}{-4.8}{sout}
+\busseg{3.0}{5.0}{-4.8}{old contents}
+\busseg{5.7}{6.7}{-4.8}{\dots}
+\busseg{6.7}{7.2}{-4.8}{}
+\busseg{7.2}{8.7}{-4.8}{response}
+\busseg{9.4}{10.65}{-4.8}{\dots\ 0}
+\busseg{10.65}{12.4}{-4.8}{GPIO 7}
+% rst_n_q: rst_n one clock later; 1 for the whole test
+\fill[black!15] (0,-5.6-\hi) rectangle (0.25,-5.6+\hi);
+\draw[thick,accent] (0.25,-5.6-\hi) -- (2.25,-5.6-\hi) -- (2.25,-5.6+\hi) -- (10.65,-5.6+\hi) -- (10.65,-5.6-\hi) -- (12.4,-5.6-\hi);
+% breaks (837 clocks are cut down to a few)
+\foreach \bx in {5.0,8.7} {
+  \foreach \y in {0,-0.8,-1.6,-2.4,-3.2,-4.0,-4.8,-5.6} {
+    \fill[white] (\bx+0.05,\y-0.32) rectangle (\bx+0.65,\y+0.32);
+    \draw[mute] (\bx+0.08,\y-0.32) -- (\bx+0.2,\y+0.32);
+    \draw[mute] (\bx+0.5,\y-0.32) -- (\bx+0.62,\y+0.32);}}
+% phases
+\foreach \a/\b/\l in {0/2.1/1, 2.1/3.0/2, 3.0/6.7/3, 6.7/7.2/4, 7.2/10.4/5, 10.4/12.4/6} {
+  \draw[densely dotted,mute] (\a,0.45) -- (\a,-5.95);
+  \draw[<->,mute] (\a,0.6) -- (\b,0.6);
+  \node[font=\scriptsize\bfseries,text=accent,fill=white,inner sep=1.5pt] at ({(\a+\b)/2},0.6) {\l};}
+\draw[densely dotted,mute] (12.4,0.45) -- (12.4,-5.95);
+\node[font=\tiny,text=accent,anchor=north] at (6.95,-5.95) {capture};
+% causes
+\draw[->,accent,densely dashed] (0.25,-0.25) -- (0.25,-2.15);
+\draw[->,accent,densely dashed] (10.65,-0.25) -- (10.65,-2.15);
+\node[font=\tiny,text=accent,anchor=west] at (0.3,-1.95) {loads ui\_in[7] = 1};
+\node[font=\tiny,text=accent,anchor=west] at (10.7,-1.95) {loads 0};
+\end{tikzpicture}}
+\caption{\label{fig:testentry}Entering test mode, one scan test and leaving it, as driven on
+the pins (steps as in the text; the two 837-clock shifts are cut short). \sig{rst\_n\_q}
+follows \sig{rst\_n} one clock later, so the logic is never reset during the test.}
+\end{figure}
+
+\textbf{Does test mode block GPIO?} Not in normal operation. With \sig{ui\_in[7]} low during
+reset, \sig{test\_mode} stays 0 until the next reset, every input multiplexer passes the pin,
+\sig{shift} is held at 0, and \sig{ui\_in[7:5]} and \sig{uo\_out[7]} are ordinary GPIO
+(Table~\ref{tab:dftpins}). The cost is a multiplexer delay on every input and the rule that
+\sig{ui\_in[7]} must be low while reset is held; the random tests first failed on the chained
+netlist because they drove bit~7 high during reset.
 
 \begin{table}[htbp]
 \centering
@@ -2095,21 +2284,125 @@ Pin & Normal operation (\sig{test\_mode} = 0) & Test mode (\sig{test\_mode} = 1)
 \sig{ui\_in[7]} & GPIO in 7; \textbf{must be low while \sig{rst\_n} is low} & strap: high during reset selects test mode until the next reset \\
 \sig{ui\_in[6]} & GPIO in 6 & \sig{shift} (scan enable) \\
 \sig{ui\_in[5]} & GPIO in 5 & \sig{sin} (scan in) \\
-\sig{ui\_in[4:0]}, \sig{spi\_miso} & GPIO in, UART RX (\sig{ui\_in[3]}), SPI data & not seen by the CPU: it reads the input cells \\
+\sig{ui\_in[4:0]}, SD0--SD3 in & GPIO in, UART RX (\sig{ui\_in[3]}), SPI data & not seen by the CPU: it reads the input cells \\
 \sig{uo\_out[7]} & GPIO out 7 & \sig{sout} (scan out) \\
-\sig{uo\_out[6:0]}, \sig{uio} & GPIO out, UART TX, SPI bus & still driven by the CPU; the output cells only copy them \\
+\sig{uo\_out[6:0]}, \sig{uio} & GPIO out, UART TX, SPI bus & still driven by the CPU, including the direction of SD0--SD3; the output cells only copy them. Unplug the Pmod \\
+\sig{rst\_n} & reset, low active & held high for the whole test, so the logic is never reset while shifting \\
 \sig{clk} & system clock & also the scan clock \\
 \bottomrule
 \end{tabularx}
 \caption{\label{tab:dftpins}Pins in normal operation and in test mode.}
 \end{table}
 
-\textbf{Not JTAG.} The 23 input and output cells are called boundary scan, but the design does
+\textbf{Not JTAG.} The 29 input and output cells are called boundary scan, but the design does
 not follow JTAG (IEEE~1149.1): there is no TAP controller, no TMS, TDI or TDO pins, no
 instruction register, no bypass register and no update stage in the cells, and the output
 cells cannot drive the pins, so the board-level tests that JTAG is used for (EXTEST, SAMPLE)
 are not possible. The chain tests the chip's own logic, which is what ATPG needs. Fault's
 \sig{tap} step, not used here, would add a JTAG controller for four or five more pins.
+
+\subsection{Inside the input and output cells}\label{sec:bscells}
+Figure~\ref{fig:bscells} shows one cell of each kind as Fault writes it in
+\sig{rv32\_soc\_scan.v}, drawn from the netlist instances for \sig{ui\_in[0]}
+(\sig{\_29\_}, \sig{\_30\_}, \sig{\_99\_}) and for \sig{uo[1]} (\sig{\_47\_},
+\sig{\_86\_}). Every cell is built from the same two library cells: \sig{mux2\_1} and the
+resettable flip-flop \sig{dfrtp\_2}, clocked by \sig{tck} (the system clock) and cleared by
+\sig{rst\_n}. Their scan flip-flops are links of the same 837-bit chain as the 808 internal
+ones: the 12 input cells come first after \sig{sin}, the 17 output cells last before
+\sig{sout}.
+
+\begin{figure}[htbp]
+\centering
+\resizebox{0.8\linewidth}{!}{%
+\begin{tikzpicture}[x=1cm,y=1cm,font=\scriptsize,>={Stealth[length=1.8mm]},
+  mx/.style={inner sep=0pt,minimum width=0.55cm,minimum height=0.9cm},
+  w/.style={->,thick},
+  scn/.style={->,very thick,orange!85!black},
+  ctl/.style={->,blue!60!black},
+  pin/.style={font=\scriptsize\ttfamily},
+  note/.style={font=\tiny,text=mute,align=center}]
+% D flip-flop symbol: \dff{name}{position}{instance}
+\newcommand{\dff}[3]{%
+  \node[draw,thick,fill=pink!40,minimum width=1.1cm,minimum height=1.3cm] (#1) at (#2) {};
+  \node[anchor=west,inner sep=2pt] at ($(#1.west)+(0,0.3)$) {D};
+  \node[anchor=east,inner sep=2pt] at ($(#1.east)+(0,0.3)$) {Q};
+  \draw[thick] ($(#1.south west)+(0,0.12)$) -- ($(#1.south west)+(0.18,0.27)$) -- ($(#1.south west)+(0,0.42)$);
+  \node[font=\tiny,anchor=south,text=mute,align=center] at (#1.north) {dfrtp\_2\\#3};
+  \draw[<-,thick] ($(#1.south west)+(0,0.27)$) -- ++(-0.35,0) node[left,font=\tiny] {tck};
+  \draw[thick] ($(#1.south)+(0.25,0)$) -- ++(0,-0.1);
+  \draw[thick] ($(#1.south)+(0.25,-0.15)$) circle (0.05);
+  \draw[<-,thick] ($(#1.south)+(0.25,-0.2)$) -- ++(0,-0.25) node[below,font=\tiny] {rst\_n};}
+\newcommand{\muxlab}[1]{%
+  \node[font=\tiny,anchor=west,inner sep=1pt] at ($(#1.west)+(0,0.25)$) {0};
+  \node[font=\tiny,anchor=west,inner sep=1pt] at ($(#1.west)+(0,-0.25)$) {1};}
+% ================= (a) input cell =================
+\node[font=\small\bfseries,anchor=west] at (-1.2,1.55) {(a) Input cell: ui\_in[7:0], spi\_sd\_in[3:0] (12 cells)};
+\draw[orange!80!black,dashed,rounded corners] (-0.1,-3.65) rectangle (6.45,1.15);
+\node[pin,anchor=east] (pinA) at (-0.4,0.25) {ui\_in[0]};
+\node[mx] (m1) at (1.2,0) {}; \muxR[orange!15]{m1} \muxlab{m1}
+\node[note,anchor=north] at ($(m1.south)+(0.3,0)$) {mux2\_1\\\_29\_};
+\draw[w] (pinA) -- ($(m1.west)+(0,0.25)$);
+\draw[ctl] (1.2,0.85) node[above,font=\tiny] {test} -- (m1.north);
+% dout to the CPU, tapped to the shift mux
+\draw[w] (m1.east) -- (7.3,0) node[right,align=left] {dout: what the\\CPU reads};
+\fill (2.2,0) circle (1.5pt);
+\node[mx] (m2) at (3.2,-1.6) {}; \muxR[orange!15]{m2} \muxlab{m2}
+\node[note,anchor=north east] at ($(m2.south west)+(0.1,0)$) {mux2\_1\\\_30\_};
+\draw[w] (2.2,0) |- ($(m2.west)+(0,0.25)$);
+\draw[ctl] (3.2,-0.75) node[above,font=\tiny] {shift} -- (m2.north);
+\draw[scn] (-0.4,-1.85) node[left,pin,text=black] {scan in} -- ($(m2.west)+(0,-0.25)$);
+\node[note,anchor=north west] at (-1.75,-1.95) {sin, or the previous\\input cell};
+\dff{fa}{5.0,-1.9}{\_99\_}
+\draw[w] (m2.east) -- ($(fa.west)+(0,0.3)$);
+% Q: scan out, and back to the test mux
+\draw[scn] ($(fa.east)+(0,0.3)$) -- (7.3,-1.6) node[right,pin,text=black] {scan out};
+\node[note,anchor=north west] at (7.3,-1.8) {to the next cell};
+\fill[orange!85!black] (5.9,-1.6) circle (1.5pt);
+\draw[w] (5.9,-1.6) -- (5.9,-3.35) -- (0.6,-3.35) -- (0.6,-0.25) -- ($(m1.west)+(0,-0.25)$);
+% ================= (b) output cell =================
+\begin{scope}[yshift=-5.9cm]
+\node[font=\small\bfseries,anchor=west] at (-1.2,1.55) {(b) Output cell: uo[7:0], SPI outputs and drive enable (17 cells)};
+\draw[orange!80!black,dashed,rounded corners] (0.4,-3.65) rectangle (5.6,1.15);
+\node[pin,anchor=east,align=right] (din) at (-0.4,0) {din: from\\the CPU};
+\draw[w] (din) -- (7.0,0) node[right,pin] {uo[1] pin};
+\node[note,anchor=south] at (3.0,0.05) {pin always driven by the CPU};
+\fill (1.4,0) circle (1.5pt);
+\node[mx] (m3) at (2.5,-1.6) {}; \muxR[orange!15]{m3} \muxlab{m3}
+\node[note,anchor=north east] at ($(m3.south west)+(0.1,0)$) {mux2\_1\\\_47\_};
+\draw[w] (1.4,0) |- ($(m3.west)+(0,0.25)$);
+\draw[ctl] (2.5,-0.75) node[above,font=\tiny] {shift} -- (m3.north);
+\draw[scn] (-0.4,-1.85) node[left,pin,text=black] {scan in} -- ($(m3.west)+(0,-0.25)$);
+\node[note,anchor=north west] at (-1.75,-1.95) {the previous cell};
+\dff{fb}{4.3,-1.9}{\_86\_}
+\draw[w] (m3.east) -- ($(fb.west)+(0,0.3)$);
+\draw[scn] ($(fb.east)+(0,0.3)$) -- (7.0,-1.6) node[right,pin,text=black] {scan out};
+\node[note,anchor=north west] at (7.0,-1.8) {next cell, or sout};
+\end{scope}
+% legend
+\node[anchor=north west,font=\tiny,align=left] at (-1.2,-9.75) {\tikz\draw[scn](0,0)--(0.5,0); scan chain
+  \quad \tikz\draw[ctl](0,0)--(0.5,0); controls from project.v\\ test = test\_mode, shift = ui\_in[6] in test mode; dashed: one cell};
+\end{tikzpicture}%
+}
+\caption{\label{fig:bscells}The boundary-scan cells Fault adds, from the netlist.
+(a) Input cell: the \sig{test} multiplexer chooses what the CPU reads, the pin or the
+cell's flip-flop; the \sig{shift} multiplexer chooses what the flip-flop loads, the CPU's
+input or the previous cell. (b) Output cell: the pin is wired straight to the CPU; the
+flip-flop only records the output (capture) or shifts.}
+\end{figure}
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabular}{@{}l>{\raggedright\arraybackslash}p{3.7cm}>{\raggedright\arraybackslash}p{3.7cm}>{\raggedright\arraybackslash}p{3.7cm}@{}}
+\toprule
+ & Normal (\sig{test} = 0, \sig{shift} = 0) & Shift (\sig{shift} = 1) & Capture in test mode (\sig{test} = 1, \sig{shift} = 0) \\
+\midrule
+Input cell & CPU reads the pin; the flip-flop copies the pin every clock (no effect) & flip-flop loads the previous cell; CPU reads the flip-flop & CPU reads the flip-flop (the shifted-in test value); the flip-flop holds it \\
+Output cell & pin = CPU output; the flip-flop copies it (no effect) & flip-flop loads the previous cell; pin still = CPU output & pin = CPU output; the flip-flop captures it, to be shifted out \\
+\bottomrule
+\end{tabular}
+\caption{\label{tab:bscells}What the cells do. Input cells let the tester \emph{set} the
+values the CPU sees on its inputs; output cells let it \emph{read} what the CPU drives.}
+\end{table}
 
 \subsection{Flow}
 \sig{dft/run.sh} runs the whole flow (Table~\ref{tab:dftflow}). The logic of the chip lives
@@ -2123,10 +2416,11 @@ pin wrapper.
 \toprule
 Step & What happens \\
 \midrule
-Synthesis & \sig{synth/run.sh} with \sig{TOP\_MODULE=rv32\_soc} and the delay-oriented ABC script \sig{synth/abc\_delay1.abc} (Section~\ref{sec:delaymap}): 4\,927 cells, 801 flip-flops, all \sig{dfxtp\_2} (plain D flip-flops with synchronous reset) \\
+Synthesis & \sig{synth/run.sh} with \sig{TOP\_MODULE=rv32\_soc} and the delay-oriented ABC script \sig{synth/abc\_delay1.abc} (Section~\ref{sec:delaymap}): 5\,145 cells, 808 flip-flops, all \sig{dfxtp\_2} (plain D flip-flops with synchronous reset) \\
 \sig{fault cut} & Each flip-flop becomes a pseudo input (its Q) and a pseudo output (its D), leaving pure combinational logic \\
 \sig{fault atpg} & Generates scan test patterns for that logic; the chip does not depend on this step \\
-\sig{fault chain} & A \sig{mux2\_1} in front of every flip-flop, 23 boundary-scan cells on the I/O, re-synthesis, and a shift test of the result \\
+\sig{fault chain} & A \sig{mux2\_1} in front of every flip-flop, 29 boundary-scan cells on the I/O, re-synthesis, and a shift test of the result \\
+Clock mux & \sig{dft/drop\_clock\_mux.py} deletes Fault's test clock multiplexer and puts its flip-flops on \sig{clk} (\sig{tck} is tied to \sig{clk}) \\
 Output & \sig{src/rv32\_soc\_scan.v}: the chained netlist, module renamed \sig{rv32\_soc\_scan}, boundary flip-flops changed to \sig{dfrtp\_2} (LibreLane keeps \sig{dfrtp\_1} out of synthesis) \\
 Check & \sig{make GATES=dft}: the 18 tests on the scan netlist with test mode off, and \sig{test\_scan\_shift} \\
 \bottomrule
@@ -2142,11 +2436,11 @@ Check & \sig{make GATES=dft}: the 18 tests on the scan netlist with test mode of
 \toprule
 Item & Result \\
 \midrule
-Scan chain & 824 cells: 801 internal flip-flops + 23 boundary-scan cells \\
-Cost & 4\,927 $\rightarrow$ 5\,784 cells; 52\,614 $\rightarrow$ 62\,581\,\textmu m$^2$ (+19\,\%), mostly the extra \sig{mux2\_1} \\
+Scan chain & 837 cells: 808 internal flip-flops + 29 boundary-scan cells (12 in, 17 out) \\
+Cost & 5\,145 $\rightarrow$ 6\,024 cells; 54\,242 $\rightarrow$ 64\,539\,\textmu m$^2$ (+19\,\%), mostly the extra \sig{mux2\_1} \\
 Test patterns & generated with Fault's ATPG \\
 Functional tests & 18/18 pass on the chained netlist with test mode off \\
-Shift test & \sig{test\_scan\_shift}: a random bit stream comes out of \sig{sout} exactly 824 clocks after it goes into \sig{sin} \\
+Shift test & \sig{test\_scan\_shift}: a random bit stream comes out of \sig{sout} exactly 837 clocks after it goes into \sig{sin} \\
 \bottomrule
 \end{tabularx}
 \caption{\label{tab:dftres}Scan chain results.}
@@ -2158,10 +2452,9 @@ that has the scan ports but no chain. The hardened chip is built from the netlis
 every RTL change \sig{dft/run.sh} must be rerun and \sig{rv32\_soc\_scan.v} committed. LibreLane
 reads the cell library before the sources, so the hand-instantiated cells pass through
 synthesis unchanged; placement can still resize and buffer them. Local synthesis of the whole
-top gives 5\,811 cells, 825 flip-flops (801 + 23 boundary + \sig{test\_mode}) and
-62\,800\,\textmu m$^2$ (run~3's area-mapped netlist: 4\,563 cells, 55\,400\,\textmu m$^2$, 69\,\%
-utilisation after placement), so utilisation should rise to roughly 75\,\%. The scan muxes add a little delay to every flip-flop input,
-which eats into the 2.3\,ns slack of run~2. Every netlist test (\sig{GATES=synth}, \sig{dft},
+top gives 6\,052 cells, 839 flip-flops (837 in the chain + \sig{test\_mode} + \sig{rst\_n\_q})
+and 64\,800\,\textmu m$^2$ (run~4: 5\,811 cells, 62\,800\,\textmu m$^2$, 70\,\% utilisation
+after repair), so utilisation should rise by about 3 points. Every netlist test (\sig{GATES=synth}, \sig{dft},
 and the CI gate-level test) now also runs \sig{test\_scan\_shift}.
 
 \textbf{Problems found on the way} (worked around in \sig{dft/run.sh}): Fault's embedded
@@ -2170,9 +2463,14 @@ Python does not see the virtual environment's packages; \sig{atpg -m 0} runs no 
 Fault's mux input \sig{a} is the one selected when \sig{S} = 1, so for SKY130 it is \sig{A1}.
 With A0 and A1 swapped the chain shifted only in normal mode, and Fault's own check caught it.
 
-\textbf{Not done.} Applying the patterns through the pins (capture cycle included);
-transition
-(delay) faults.
+\textbf{Not done} for this chain: applying the patterns through the pins (done for the
+OpenROAD chain, Section~\ref{sec:pintest}); transition (delay) faults.
+
+\subsection{Testing the routed chip through its pins}\label{sec:pintest}
+Scan test patterns were also generated for the final routed netlist (run~9e) and replayed on
+it in simulation, the way a tester would: through the pins only, 829 shift clocks and one
+capture clock per pattern. The outputs matched the expected values on every pattern. The
+simulation has no wire or gate delays, so scan timing rests on STA (hold slack +0.06\,ns).
 
 %=====================================================================
 \section{Synthesis, hardening, risks and status}
@@ -2218,172 +2516,68 @@ Total, SKY130 cells (laptop) & 3\,675 & 801 & 45\,300\,\textmu m$^2$, same setti
 register file is most of the core.}
 \end{table}
 
-\subsection{First hardening run}\label{sec:run1}
-The first full LibreLane run ran in GitHub CI (\sig{gds} workflow, 19 December 2026) with
-the template's \sig{config.json}: 60\,\% target density and a 20\,ns (50\,MHz) clock
-constraint, stricter than the 30\,MHz target.
+\subsection{Hardening runs 1 to 3}\label{sec:runs}
+The first three runs ran in GitHub CI (\sig{gds} workflow, 19 December 2026) with the
+template's flow settings: 60\,\% target density, 3$\times$2 tiles
+(508.8\,$\times$\,225.8\,\textmu m). Table~\ref{tab:runs} sums them up; run~4
+(Section~\ref{sec:run4}) is the current one.
 
 \begin{table}[htbp]
 \centering
 \small
-\begin{tabularx}{\textwidth}{@{}lL@{}}
+\begin{tabularx}{\textwidth}{@{}lcccL@{}}
 \toprule
-Check & Result \\
+ & Run 1 & Run 2 & Run 3 & Note \\
 \midrule
-Size & 3$\times$2 tiles, 508.8\,$\times$\,225.8\,\textmu m; 6\,779 standard cells (62\,100\,\textmu m$^2$), 56\,\% utilisation; the rest is filler \\
-Added by the flow & 1\,297 timing-repair buffers (734 for hold), 126 clock-tree cells, 1\,577 tap cells, 27 antenna diodes \\
-Routing & 187\,mm of wire; 0 routing DRC errors after 6 iterations \\
-DRC (Magic, KLayout) & 0 violations \\
-LVS (Netgen) & 0 errors: the layout matches the netlist \\
-Antenna & 0 violating nets \\
-Hold timing & met in every corner (worst slack +0.11\,ns, fast corner) \\
-Setup timing at 20\,ns & typical corner +7.7\,ns, fast +12.3\,ns, \textbf{slow corner $-$4.7\,ns} (ss, 100\,\textdegree C, 1.60\,V; 122 failing endpoints) \\
-Electrical warnings & max slew 1\,521 pins (slow corner; 378 typical), max fanout 50, max capacitance 19 (slow corner) \\
-Tiny Tapeout precheck & all 19 checks pass \\
-Gate-level test & all 18 tests pass on the hardened netlist with SKY130 cell models (338\,s of simulation in CI) \\
-3D viewer & not published: GitHub Pages is not enabled for the repository \\
+What changed & first run & clock 33.3\,ns & scan netlist & run~2 also pins LibreLane 3.0.17 \\
+Clock constraint & 20\,ns & 33.3\,ns & 33.3\,ns & 30\,MHz is the target \\
+Setup slack, slow corner & $-$4.71\,ns & +2.29\,ns & \textbf{$-$5.49\,ns} & ss, 100\,\textdegree C, 1.60\,V \\
+Setup slack, typical / fast & +7.7 / +12.3 & +18.5 / +23.9 & +14.4 / +21.5 & ns \\
+Hold slack (worst) & +0.11\,ns & +0.11\,ns & +0.06\,ns & 0 violations in every run \\
+Slowest path, slow corner & 25.6\,ns & 31.9\,ns & 40.7\,ns & flip-flop to flip-flop \\
+Standard cells & 6\,779 & 6\,775 & 8\,085 & area 62\,100, 62\,100, 76\,500\,\textmu m$^2$ \\
+Utilisation & 56\,\% & 56\,\% & 69\,\% & \\
+Repair buffers & 1\,297 & 1\,298 & 1\,758 & run~3: 1\,058 of them for hold \\
+DRC, LVS, antenna & 0 / 0 / 0 & 0 / 0 / 0 & 0 / 0 / 0 & \\
+Precheck, gate-level test & pass, 18/18 & pass, 18/18 & pass, 19/19 & run~3 adds the scan-shift test \\
 \bottomrule
 \end{tabularx}
-\caption{\label{tab:run1}First hardening run.}
+\caption{\label{tab:runs}Hardening runs 1 to 3, all in CI.}
 \end{table}
 
-\textbf{Reading the results.}
+\textbf{What the three runs taught.}
 \begin{itemize}
-\item \textbf{Area.} 3$\times$2 tiles is the right size. 2$\times$2 tiles would put the same
-62\,100\,\textmu m$^2$ of cells at about 82\,\% density, too dense for the default flow.
-\item \textbf{Timing.} The slow corner needs about 24.7\,ns. At the 30\,MHz target
-(33.3\,ns) that leaves about 8.6\,ns of margin, and the proposed 25\,ns constraint would pass
-only just. This is an estimate from the 20\,ns run; the next run sets \sig{CLOCK\_PERIOD}
-to 33.3; Section~\ref{sec:run2} shows that this estimate was too optimistic.
-\item \textbf{Slew, fanout and capacitance} warnings mean some nets drive too many inputs
-or switch slowly, mostly in the slow corner. They do not stop the GDS, but they make the
-timing numbers less trustworthy and should be cleared before calling the GDS clean.
+\item \textbf{Area.} 3$\times$2 tiles is the right size; 2$\times$2 would put the same cells
+at about 82\,\% density, too dense for the default flow.
+\item \textbf{Slack does not carry over between clocks.} Run~1 suggested the slowest path
+needs about 25\,ns, which would leave 8\,ns at 33.3\,ns; run~2 left only 2.3\,ns. Placement
+and repair stop once the constraint is met, and synthesis ignores the clock altogether
+(below), so each clock target has to be run.
+\item \textbf{Run~3 failed on frozen logic.} With the scan chain the slowest path grew by
+8.8\,ns: 26 logic gates instead of 19 (+6.1\,ns), delay cells used as buffers (+1.7\,ns) and
+the scan mux (+0.65\,ns). The logic came from the laptop synthesis that feeds Fault and
+reached LibreLane as a fixed netlist, which the flow can buffer but not rebuild
+(Section~\ref{sec:flowdetail}). Fault's clock mux was not the cause: it delays launch and
+capture alike, so it cancels.
+\item \textbf{The slow corner is invisible during the flow.} The checks during placement and
+routing measure only the typical corner (+16.5\,ns in run~3); the slow corner is seen before
+layout (+5.51\,ns, no wires) and then only at sign-off. \sig{flow/qor.py} now lists every
+step's cells, utilisation, buffers and slack from a finished run.
+\item \textbf{Scan costs hold buffers.} The shift path from one flip-flop to the next has
+almost no logic, so a little clock skew breaks hold: in run~3, 748 of the 1\,058 hold buffers
+drive the shift input of a scan mux, ten points of utilisation.
 \end{itemize}
 
-\begin{figure}[htbp]
-\centering
-\includegraphics[width=\textwidth]{gds-run1.jpg}
-\caption{\label{fig:gds1}Layout from the first run (3$\times$2 tiles, rendered by KLayout in
-CI). Standard-cell rows run left to right; the plain area on the right is filler.}
-\end{figure}
-
-\subsection{Second hardening run, at 30\,MHz}\label{sec:run2}
-The second run (19 December 2026) sets \sig{CLOCK\_PERIOD} to 33.3\,ns and pins the CI tool
-versions (LibreLane 3.0.17 and a fixed \sig{tt-support-tools} commit). Before the push, the
-same commit passed lint, local SKY130 synthesis and the 18 tests on the synthesised netlist.
-
-\begin{table}[htbp]
-\centering
-\small
-\begin{tabularx}{\textwidth}{@{}lccL@{}}
-\toprule
- & Run 1 (20\,ns) & Run 2 (33.3\,ns) & Note \\
-\midrule
-Setup slack, slow corner & $-$4.71\,ns & \textbf{+2.29\,ns} & ss, 100\,\textdegree C, 1.60\,V \\
-Setup slack, typical / fast & +7.7 / +12.3\,ns & +18.5 / +23.9\,ns & \\
-Setup violations & 330 & 0 & all corners \\
-Hold slack (worst) & +0.11\,ns & +0.11\,ns & fast corner; 0 violations \\
-Slowest path (slow corner) & 25.6\,ns & 31.9\,ns & flip-flop to flip-flop \\
-Standard cells & 6\,779 & 6\,775 & 62\,100\,\textmu m$^2$, 56\,\% utilisation \\
-Timing-repair buffers & 1\,297 & 1\,298 & \\
-DRC, LVS, antenna & 0 / 0 / 0 & 0 / 0 / 0 & \\
-Max slew / fanout / cap warnings & 1\,521 / 50 / 19 & 1\,601 / 50 / 18 & slow corner \\
-Precheck, gate-level test & pass, 18/18 & pass, 18/18 & \\
-\bottomrule
-\end{tabularx}
-\caption{\label{tab:run2}First and second hardening runs.}
-\end{table}
-
-\textbf{Why the margin is smaller than predicted.} Run~1 suggested the slowest path needs
-about 24.7\,ns, which would leave 8.6\,ns at 33.3\,ns. In run~2 the slowest path is 31.9\,ns.
-The tools only work as hard as the constraint asks: placement and repair stop once the
-constraint is met. Synthesis does not look at the clock at all: LibreLane's default ABC
-script ignores the target and maps for area (Section~\ref{sec:delaymap}). So the slack of one run does not predict the next
-one at a different clock. The design meets 30\,MHz in every corner with +2.3\,ns to spare.
-The slew, fanout and capacitance warnings are still open.
-
-\subsection{Third hardening run, with the scan chain}\label{sec:run3}
-\begin{sloppypar}
-The third run (19 December 2026) builds the chip from \sig{project.v} and the scan
-netlist \sig{rv32\_soc\_scan.v} (Section~\ref{sec:dft}). The layout is clean and the scan
-chain works on it, but setup timing fails in the slow corner.
-\end{sloppypar}
-
-\begin{table}[htbp]
-\centering
-\small
-\begin{tabularx}{\textwidth}{@{}lccL@{}}
-\toprule
- & Run 2 (no scan) & Run 3 (scan) & Note \\
-\midrule
-Setup slack, slow corner & +2.29\,ns & \textbf{$-$5.49\,ns} & 99 violating paths \\
-Setup slack, typical / fast & +18.5 / +23.9\,ns & +14.4 / +21.5\,ns & \\
-Hold slack (worst) & +0.11\,ns & +0.06\,ns & 0 violations \\
-Slowest path (slow corner) & 31.9\,ns & 40.7\,ns & flip-flop to flip-flop \\
-Standard cells & 6\,775 & 8\,085 & 62\,100 $\rightarrow$ 76\,500\,\textmu m$^2$ \\
-Utilisation & 56\,\% & 69\,\% & \\
-Timing-repair buffers & 1\,298 & 1\,758 & \\
-DRC, LVS, antenna & 0 / 0 / 0 & 0 / 0 / 0 & \\
-Precheck & pass & pass & \\
-Gate-level test & 18/18 & 19/19 & includes \sig{test\_scan\_shift} \\
-\bottomrule
-\end{tabularx}
-\caption{\label{tab:run3}Second and third hardening runs.}
-\end{table}
-
-\textbf{Why the slowest path got 8.8\,ns longer.} The data part of the path (flip-flop
-output to the next flip-flop's input) grew from 29.7 to 37.5\,ns (Table~\ref{tab:run3path});
-the clock part changed by only 0.03\,ns.
-\begin{itemize}
-\item \textbf{Longer logic.} The path runs through 26 logic gates instead of 19 (+6.1\,ns). The
-logic comes from the laptop synthesis that feeds Fault (Fault keeps it: 1\,782 logic cells before
-and after \sig{fault chain}) and reaches LibreLane as a fixed netlist, so the flow cannot rebuild
-it, only buffer it (Section~\ref{sec:flowdetail}). In run~2, LibreLane's own synthesis built the
-logic from RTL.
-\item \textbf{Buffers and the scan mux.} Eight delay-type cells (\sig{clkdlybuf4s25\_1},
-\sig{dlymetal6s2s\_1}) used as fanout buffers add 10.5\,ns (+1.7\,ns), and the scan mux in front
-of the end flip-flop 0.65\,ns. At 69\,\% utilisation the two flip-flops sit 140\,\textmu m apart.
-\item \textbf{Not the clock mux.} Fault's clock mux (\sig{test ? tck : clk}) delays the clock by
-about 1\,ns, but on both the launching and the capturing flip-flop, so it cancels: capture minus
-launch, with the reconvergence credit, is $-$0.13\,ns against $-$0.10\,ns in run~2.
-\end{itemize}
-
-\begin{table}[htbp]
-\centering
-\small
-\begin{tabular}{@{}lrrr@{}}
-\toprule
-Data path, slow corner & Run 2 & Run 3 & Change \\
-\midrule
-Logic gates & 19: 19.5\,ns & 26: 25.6\,ns & +6.1\,ns \\
-Delay-type cells as buffers & 7: 8.8\,ns & 8: 10.5\,ns & +1.7\,ns \\
-Other buffers & 2: 1.3\,ns & 1: 0.65\,ns & $-$0.7\,ns \\
-Scan mux & -- & 0.65\,ns & +0.65\,ns \\
-\midrule
-Total & 29.7\,ns & 37.5\,ns & +7.8\,ns \\
-\bottomrule
-\end{tabular}
-\caption{\label{tab:run3path}Where the slowest path's delay goes.}
-\end{table}
-
-The fix therefore has to make the logic faster before it is frozen
-(Section~\ref{sec:delaymap}). The other options are to lower the clock to about 25\,MHz or to
-take the scan chain back out of the hardened chip.
-
-\subsection{Faster logic before Fault}\label{sec:delaymap}
-\begin{sloppypar}
-The first idea was to synthesise \sig{rv32\_soc} for a 20\,ns clock before Fault runs. It
-changes nothing: at 20 and at 33.3\,ns the netlist is identical (3\,679 cells,
-45\,233\,\textmu m$^2$). Yosys hands the clock period to ABC only where the ABC script asks
-for it, and LibreLane's default script (strategy \sig{AREA 0}, copied to
-\sig{synth/abc\_area0.abc}) never does: it maps for the smallest area. So the clock target
-has never shaped the logic, in CI either. What does change it is the mapping strategy.
-\end{sloppypar}
-
-LibreLane also ships delay-oriented ABC scripts (\sig{DELAY 0}--\sig{4}). Each was run on
-\sig{rv32\_soc}, cut with Fault, and the combinational logic timed with ABC in the slow corner
-(\sig{ss\_100C\_1v60}, no wires), which is the part of the path that run~3 could not repair
-(Table~\ref{tab:delaymap}).
+\textbf{The fix: map for delay before Fault.}\label{sec:delaymap}
+Setting a tighter clock for synthesis changes nothing: at 20 and 33.3\,ns the netlist is
+identical, because LibreLane's default ABC script (\sig{AREA 0}, \sig{synth/abc\_area0.abc})
+never reads the target and maps for the smallest area. Changing the strategy does
+(Table~\ref{tab:delaymap}). \sig{dft/run.sh} now synthesises with \sig{DELAY 1}
+(\sig{synth/abc\_delay1.abc}), most of whose gain comes from ABC's buffering and gate sizing
+(\sig{buffer -N 10; upsize; dnsize}). The other options, a lower clock (about 25\,MHz) or
+taking the scan chain out, were not needed. Every local synthesis prints a comparison of
+cells, area and logic delay against the previous run (Section~\ref{sec:synth}), so the
+delay is checked before a push, not after a hardening run.
 
 \begin{table}[htbp]
 \centering
@@ -2404,91 +2598,14 @@ ABC strategy & Slowest logic path & Cells & Area (\textmu m$^2$) \\
 flip-flop to flip-flop, before wires and before the scan mux).}
 \end{table}
 
-Most of the gain comes from the last ABC step, buffering high-fanout nets and resizing
-gates (\sig{buffer -N 10; upsize; dnsize}, LibreLane's \sig{SYNTH\_ABC\_BUFFERING}); without
-it a delay mapping saves only a sixth (Fault-cut measurements, as in the table). \sig{dft/run.sh} now synthesises with
-\sig{DELAY 1} (\sig{synth/abc\_delay1.abc}): the logic delay drops from 26.7 to 10.5\,ns
-for 16\,\% more area, the chain is 5\,784 cells and 62\,581\,\textmu m$^2$, and
-the 824-cell chain verifies. Run~3's slowest path was 37.5\,ns with 25.6\,ns
-of it in logic, so the margin should be large, but wires, buffers and the higher utilisation
-are only known after the next hardening run. The chip-level synthesis in CI is unchanged: it
-passes the scan netlist through as it is.
-
-\subsection{Methods used against timing violations}\label{sec:timingmethods}
-A setup violation means a signal needs longer than one clock period to get from one
-flip-flop to the next. There are three ways to fix it: give it more time (a longer clock),
-make the logic faster (fewer or stronger gates), or make the wires faster (buffers,
-shorter distances). Table~\ref{tab:timingmethods} lists what this project has used so far.
-
-\begin{table}[htbp]
-\centering
-\small
-\begin{tabularx}{\textwidth}{@{}lLL@{}}
-\toprule
-Run & Method & Effect \\
-\midrule
-1 $\rightarrow$ 2 & Longer clock: \sig{CLOCK\_PERIOD} 20 $\rightarrow$ 33.3\,ns (50 $\rightarrow$ 30\,MHz), the chip's target speed & $-$4.7\,ns $\rightarrow$ +2.29\,ns in the slow corner \\
-every run & LibreLane's own repair: buffers and resizing after global placement, timing repair after clock-tree synthesis (fanout limit 10) & works only around the cells it is given; cannot rebuild logic \\
-3 $\rightarrow$ 4 & \textbf{Faster logic before the netlist is frozen}: \sig{dft/run.sh} synthesises \sig{rv32\_soc} with ABC strategy \sig{DELAY 1} plus ABC buffering and gate sizing (\sig{synth/abc\_delay1.abc}) instead of \sig{AREA 0} & logic delay 24.4 $\rightarrow$ 10.0\,ns (slow corner, before wires); +16\,\% area; run~4: $-$5.49 $\rightarrow$ \textbf{+13.44\,ns} at sign-off (Section~\ref{sec:run4}) \\
-not used & A tighter clock target for synthesis (\sig{CLOCK=20}) & no effect: neither ABC script reads the target \\
-not used & Timing repair after global routing (\sig{RUN\_POST\_GRT\_RESIZER\_TIMING}) & held back; run~4 kept the template's flow settings so the change was measured alone, and did not need it \\
-fallback & Lower clock (about 25\,MHz) or take the scan chain out & not needed: run~4 meets timing \\
-\bottomrule
-\end{tabularx}
-\caption{\label{tab:timingmethods}Methods used against setup violations.}
-\end{table}
-
-Every local synthesis now prints a comparison against the previous run and run~3's netlist
-(Section~\ref{sec:synth}), so the logic delay is checked before a push, not after a
-hardening run.
-
-\subsection{Quality of results after each step}\label{sec:qor}
-A hardening run has 72 steps, and Tiny Tapeout's CI runs them as one job. Each step still
-writes its own folder with its reports and metrics, so \sig{flow/qor.py} reads a finished
-run and lists, for every step that changes something, the cell count, utilisation, repair
-buffers, wire length, setup slack in the typical and slow corners, hold slack and DRC
-errors (Table~\ref{tab:qorrun3}). Two things in run~3 only show up this way.
-
-\begin{table}[htbp]
-\centering
-\small
-\begin{tabular}{@{}lrrrrrr@{}}
-\toprule
-Step & Cells & Util. & Buffers added & Setup tt (ns) & Setup ss (ns) & Hold (ns) \\
-\midrule
-06 synthesis & 4\,563 & & & & & \\
-12 timing before layout & & & & +14.82 & +5.51 & +0.03 \\
-32 repair after placement & 5\,263 & 58\,\% & +700 & & & \\
-35 clock tree & 5\,410 & 59\,\% & & +16.70 & & $-$0.15 \\
-37 timing repair after CTS & 6\,468 & 69\,\% & +1\,058 (all hold) & +16.89 & & +0.30 \\
-43 after global routing & 6\,501 & 69\,\% & & +16.55 & & +0.31 \\
-44 detailed routing (5.3\,min) & 6\,508 & 69\,\% & & & & \\
-55 sign-off, 9 corners & & & & +13.89 & \textbf{$-$5.49} & +0.06 \\
-\bottomrule
-\end{tabular}
-\caption{\label{tab:qorrun3}Run~3, step by step (from \sig{flow/qor.py}; cells without fill and
-tap cells; timing after step 12 as measured by that step).}
-\end{table}
-
-\begin{itemize}
-\item \textbf{The slow corner is invisible during the flow.} The timing checks during placement
-and routing (steps 31--43) measure only the typical corner, which stays at +16.5\,ns. The slow
-corner is measured before layout (+5.51\,ns, no wires) and then only at sign-off ($-$5.49\,ns).
-The failure therefore appears only at the end of the run.
-\item \textbf{The scan chain costs ten points of utilisation in hold buffers.} Step~37 adds
-1\,058 buffers, all to fix hold, and utilisation goes from 59 to 69\,\%. In the final netlist
-748 of them drive the shift input (\sig{A1}) of a scan mux: the shift path from one flip-flop
-straight to the next has almost no logic, so a little clock skew breaks hold. Run~2, without
-scan, needed fewer repair buffers in all (1\,298 against 1\,758).
-\end{itemize}
-
 \subsection{Fourth hardening run, on the laptop}\label{sec:run4}
 \begin{sloppypar}
-Run~4 hardens the scan netlist synthesised for delay (Section~\ref{sec:delaymap}, commit
-\sig{aeac62f}). In CI its GDS job passed, but the run had taken over three hours when it was
-cancelled, before the precheck and gate-level test finished. The same commit was hardened on
-the laptop (\sig{runs/local-1}, Section~\ref{sec:localflow}) in 55\,minutes. Every check
-passes, and setup timing is met in every corner with a wide margin (Table~\ref{tab:run4}).
+Run~4 hardens the scan netlist synthesised for delay (commit \sig{aeac62f}). In CI its GDS
+job passed, but the run had taken over three hours when it was cancelled, before the precheck
+and gate-level test finished. The same commit was hardened on the laptop
+(\sig{runs/local-1}, Section~\ref{sec:localflow}) in 55\,minutes. Every check passes, and
+setup timing is met in every corner with a wide margin (Table~\ref{tab:run4},
+Figure~\ref{fig:gds4}).
 \end{sloppypar}
 
 \begin{table}[htbp]
@@ -2501,7 +2618,7 @@ passes, and setup timing is met in every corner with a wide margin (Table~\ref{t
 Setup slack, slow corners & $-$5.49\,ns & \textbf{+13.44\,ns} & 99 $\rightarrow$ 0 violating paths \\
 Setup slack, typical corners & +13.89\,ns & +21.94\,ns & \\
 Hold slack, all corners & +0.06\,ns & +0.11\,ns & 0 violations \\
-Standard cells (no fill, tap) & 6\,508 & 7\,327 & bigger, faster gates from \sig{DELAY 1} \\
+Standard cells (no fill, tap) & 6\,508 & 7\,327 & bigger, faster gates (delay mapping) \\
 Utilisation & 69\,\% & 70\,\% & \\
 Repair buffers (of them hold) & 1\,758 (1\,058) & 1\,199 (730) & \\
 Wire length & 225\,mm & 355\,mm & +58\,\% \\
@@ -2513,26 +2630,6 @@ Flow run time & 9.5\,min & 55\,min & 52\,min of it detailed routing \\
 \bottomrule
 \end{tabularx}
 \caption{\label{tab:run4}Run~4 against run~3 (from \sig{flow/qor.py} and \sig{flow/check.sh}).}
-\end{table}
-
-\begin{table}[htbp]
-\centering
-\small
-\begin{tabular}{@{}lrrrrrr@{}}
-\toprule
-Step & Cells & Util. & Buffers added & Setup tt (ns) & Setup ss (ns) & Hold (ns) \\
-\midrule
-06 synthesis & 5\,811 & & & & & \\
-12 timing before layout & & & & +14.82 & +6.75 & +0.03 \\
-32 repair after placement & 6\,280 & 61\,\% & +469 & & & \\
-35 clock tree & 6\,419 & 63\,\% & & +23.65 & & $-$0.10 \\
-37 timing repair after CTS & 7\,149 & 70\,\% & +730 (all hold) & +23.10 & & +0.30 \\
-43 after global routing & 7\,260 & 70\,\% & & +22.99 & & +0.31 \\
-44 detailed routing (52\,min) & 7\,327 & 70\,\% & & & & \\
-55 sign-off, 9 corners & & & & +21.94 & \textbf{+13.44} & +0.11 \\
-\bottomrule
-\end{tabular}
-\caption{\label{tab:qorrun4}Run~4, step by step (as Table~\ref{tab:qorrun3}).}
 \end{table}
 
 \begin{itemize}
@@ -2548,12 +2645,236 @@ hours.
 the inputs they drive are still scan-mux shift inputs.
 \end{itemize}
 
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{gds-run4.jpg}
+\caption{\label{fig:gds4}Layout from run~4 (3$\times$2 tiles, \sig{runs/local-1}, rendered
+with KLayout). Orange: the vertical power straps; the rest is the routed standard-cell area.}
+\end{figure}
+
+\subsection{Runs 5 to 8: quad SPI}\label{sec:run58}
+Quad SPI adds 13 flip-flops and the 29-cell boundary, and the first three quad SPI layouts
+did not finish detailed routing. Run~8 did, with less area and wire than run~4
+(Table~\ref{tab:run8}).
+
+\textbf{Run 5: less buffering in synthesis.} Removing ABC's \sig{buffer -N 10} saved
+4\,000\,\textmu m$^2$ in synthesis but left fanout to the placer, and global routing overflow
+rose fourfold (Table~\ref{tab:overflow}); detailed routing stalled and run~5 was stopped. The
+change is reverted: synthesis changes are now judged after global routing (about 4 minutes
+with \sig{--to OpenROAD.GlobalRouting}), not on synthesis area.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{@{}lllr@{}}
+\toprule
+Layout & ABC script & Fault clock mux & Global routing overflow \\
+\midrule
+Run 4 (plain SPI) & \sig{abc\_delay1} & kept & 198 \\
+Trial T1 & \sig{abc\_delay1} & kept & 515 \\
+Trial T3, run 6 & \sig{abc\_delay1} & removed & 721 \\
+Trial T2 & no \sig{buffer -N 10} & removed & 2\,414 \\
+Run 5 & no \sig{buffer -N 10} & kept & 2\,643 \\
+Run 7 (restructure) & \sig{abc\_delay1} & removed & 0 \\
+Run 8 (restructure, full placement) & \sig{abc\_delay1} & removed & 0 \\
+\bottomrule
+\end{tabular}
+\caption{\label{tab:overflow}Global routing overflow of the quad SPI layouts.}
+\end{table}
+
+\textbf{Run 6: the plain flow.} With the clock mux removed and the hold margins lowered to
+0.05/0\,ns (\sig{src/config.json}), run~6 passed LEC, but detailed
+routing stopped improving near 7\,200 violations and the run was stopped.
+
+\textbf{Restructure after placement.} OpenROAD's \sig{restructure -target area} re-maps the
+placed logic with ABC, using timing slack the placement now knows. Running it took three
+workarounds: it crashes on cells without Liberty data, so the tap and end-cap cells are
+deleted first and put back with \sig{tapcell}; it ignores \sig{set\_dont\_use}, so ABC gets a
+Liberty file without the cells LibreLane excludes (without this it reported $-$23\,\% area
+with forbidden cells); and the clock must be ideal before clock-tree synthesis, or the
+slack is wrong. The step is a Tcl script (\sig{flow/restructure/}) run in the LibreLane
+image between detailed placement and clock-tree synthesis; LibreLane then resumes
+\sig{--from OpenROAD.CTS}. Cell area falls from 68\,203 to 60\,379\,\textmu m$^2$
+($-$11.5\,\%), proven equivalent (LEC~R).
+
+\textbf{Run 7 against run 8: how the cells are placed again.} Run~7 placed the restructured
+netlist incrementally: no overflow, but the cells stayed in the dense clusters of the first
+placement, and detailed routing was stopped at 177 violations after 53 passes. Run~8 runs a
+full routability-driven global placement at density 0.60 instead. Before routing it has
+177 bins above 0.85 density against 326 (Figure~\ref{fig:density}), 374\,304\,\textmu m of
+global route against 490\,900, and detailed routing goes from 7\,102 violations to 0 in 10
+passes, 5 minutes (run~4: 13\,509, 52 minutes).
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.8\textwidth]{density-run7-run8.png}
+\caption{\label{fig:density}Standard-cell density in 10\,\textmu m bins, after hold repair.
+Outlined bins are above 0.85. Run~8's full placement spreads the clusters that runs~6 and 7
+keep (\sig{flow/plot\_density.py}).}
+\end{figure}
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+ & Run 4 (plain SPI) & Run 8 (quad SPI) \\
+\midrule
+Standard cells & 7\,327 & 6\,418 ($-$12\,\%) \\
+Utilisation & 70\,\% & 64\,\% \\
+Wire length & 354\,986\,\textmu m & 265\,321\,\textmu m ($-$25\,\%) \\
+Detailed routing & 20 passes, 52\,min & 10 passes, 5\,min \\
+Setup slack, slow / typical & +13.44 / +21.94\,ns & +3.27 / +16.60\,ns \\
+Hold slack & +0.11\,ns & +0.06\,ns \\
+Hold buffers & 730 & 687 \\
+Slew / capacitance / fanout warnings & 2\,492 / 3 / 76 & 4\,554 / 29 / 59 \\
+DRC / LVS / antenna & 0 / 0 / 0 & 0 / 0 / 0 \\
+TT precheck, gate-level test & pass, 19/19 & pass, 19/19 \\
+LEC 2--5 & -- & all equivalent \\
+\bottomrule
+\end{tabular}
+\caption{\label{tab:run8}Run~8 against run~4 (\sig{runs/run8}).}
+\end{table}
+
+\textbf{The cost: setup margin.} The slow-corner margin fell from +13.44 to +3.27\,ns. The
+worst path runs through 11 buffers, several of them delay cells (\sig{dlygate},
+\sig{dlymetal}, \sig{clkdlybuf}) that \sig{repair\_design} in the restructure step chose as
+fanout buffers: run~8 has 1\,406 delay-type cells against 860 in run~4. Keeping delay cells
+for hold repair only should recover most of the margin.
+
+\subsection{Run 9: OpenROAD scan instead of Fault}\label{sec:run9}
+Fault's chain costs a multiplexer plus a flip-flop for every bit, and the chain is frozen
+before placement. OpenROAD can do the scan inside the flow (\sig{scan\_replace},
+\sig{execute\_dft\_plan}): each flip-flop becomes a scan flip-flop (\sig{sdfxtp}, the
+multiplexer built in), about half of Fault's area. Its one problem for Tiny Tapeout is that
+it adds three new top-level ports, \sig{scan\_enable\_0}, \sig{scan\_in\_0} and
+\sig{scan\_out\_0}, and the pinout is fixed. Run~9 tests the OpenROAD scan with a
+\emph{port rewiring} step that moves the chain onto the existing test pins
+(Figure~\ref{fig:flowdetail}, right). It is a trial: \sig{src/}, \sig{info.yaml} and CI are unchanged.
+
+\textbf{What changes.} LibreLane synthesises the RTL directly; there is no Fault netlist. A
+trial \sig{project.v} writes the 29 boundary cells as ordinary flip-flops (input cells hold
+their value in test mode, output cells capture the logic), so OpenROAD chains them with the
+rest, and gives the \sig{uo\_out[7]} test multiplexer a placeholder input (\sig{uio\_in[0]},
+otherwise unused). A custom step, \sig{flow/scan/scan.tcl}, runs between detailed
+placement and the clock tree:
+\begin{enumerate}
+\item restructure as in run~8 (59\,500 $\rightarrow$ 43\,990\,\textmu m$^2$, proven equivalent);
+\item \sig{scan\_replace} and \sig{execute\_dft\_plan}, with \sig{test\_mode} and
+\sig{rst\_n\_q} kept out of the chain by \sig{set\_dont\_touch}: one chain of 829 bits;
+\item the rewiring: the 829 scan-enable pins get a new AND of \sig{test\_mode} and
+\sig{ui\_in[6]}, the first scan input gets \sig{ui\_in[5]}, the placeholder input of the
+\sig{uo\_out[7]} multiplexer moves to the last flip-flop, and the three ports are deleted;
+\item a full placement and repair, as in run~8, with delay cells banned as fanout buffers
+(from run~9c also \sig{buf\_1} and \sig{clkbuf\_1}; from run~9d with a 20\,\% slew and
+capacitance margin).
+\end{enumerate}
+From run~9e a second custom step, \sig{flow/scan/upsize.tcl}, gives the drivers of the nets
+that are still too slow the next drive strength, and \sig{flow/scan/write\_netlists.tcl}
+writes the netlists from the final database.
+The chain is 829 bits instead of 837 because LibreLane's synthesis merges 8 duplicate
+flip-flops that the Fault flow kept. Fault still runs, for test patterns only.
+
+\textbf{Bugs on the way.} Six, all in OpenROAD's handling of an edited database:
+\sig{execute\_dft\_plan} crashes if it runs in the same process after restructure (S1:
+two processes), and skips 331 flip-flops if timing was queried before
+\sig{scan\_replace} (S2: scan first); cells the step creates had no power pins, so the
+powered netlist simulated as X (S3); a netlist written in the same process still listed the
+deleted ports (S4: netlists are rewritten from the database); the scan chain record kept in
+the database still pointed at them and crashed the DEF writer (S5: it is pointed at
+\sig{ui\_in[5]}, \sig{uo\_out[7]} and the AND gate); and the first run~9 failed setup by
+2.09\,ns because \sig{repair\_design} used 619 delay cells as fanout buffers (S6: banned in
+the step; LibreLane's hold repair can still use them). Run~9b is the run with all six fixed.
+\sig{flow/lec.sh} also changed: it no longer compares the cell-pin wires that flattening
+creates, because \sig{repair\_timing} swaps the two inputs of symmetric gates for speed (a
+NOR2's inputs have different delays), which made them differ by name only.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+ & Run 8 (Fault) & Run 9b (OpenROAD) & Run 9e (OpenROAD) \\
+\midrule
+Scan chain (same pins) & 837 bits & 829 bits & 829 bits \\
+Standard cells & 6\,418 & 5\,801 ($-$10\,\%) & 5\,813 ($-$9\,\%) \\
+Utilisation & 64\,\% & 57\,\% & 58\,\% \\
+Cell area before CTS & 60\,379\,\textmu m$^2$ & 52\,049\,\textmu m$^2$ & 53\,234\,\textmu m$^2$ \\
+Wire length & 265\,321\,\textmu m & 263\,223\,\textmu m & 264\,126\,\textmu m \\
+Detailed routing & 10 passes, 5\,min & 5.1\,min & 3.2\,min \\
+Setup slack, slow / typical & +3.27 / +16.60\,ns & +3.09 / +17.65\,ns & +4.38 / +18.96\,ns \\
+Hold slack, hold buffers & +0.06\,ns, 687 & +0.06\,ns, 786 & +0.06\,ns, 780 \\
+Slew / cap.\ / fanout warnings & 4\,554 / 29 / 59 & 5\,046 / 62 / 58 & 85 / 1 / 53 \\
+DRC / LVS / antenna & 0 / 0 / 0 & 0 / 0 / 0 & 0 / 0 / 0 \\
+TT precheck, gate-level test & pass, 19/19 & pass, 19/19 & pass, 19/19 \\
+LEC, all equivalent & 2, 3, 4, R, 5 & R, 4, 5 & R, 4, 5 \\
+\bottomrule
+\end{tabular}
+\caption{\label{tab:run9}Runs~9b and~9e against run~8 (\sig{runs/run9b}, \sig{runs/run9e}). The gate-level test
+includes the scan shift: a random stream comes out of \sig{uo\_out[7]} exactly 829 clocks
+after it goes into \sig{ui\_in[5]}.}
+\end{table}
+
+\textbf{Result.} The OpenROAD chain gives a clean GDS on the same pins with 10\,\% fewer
+cells and 7 points less utilisation (Table~\ref{tab:run9}); timing and routing time are the
+same as run~8. One thing is not as complete as in Fault's flow: LEC~2 and~3 do not apply
+(there is no Fault netlist), so an RTL
+$\equiv$ synthesis check (LEC~1) is needed to close the chain of proofs. Scan patterns have
+since been run through the pins (Section~\ref{sec:pintest}). Banning delay cells did not raise the
+slow-corner margin; runs~9c to~9e (below) found why.
+
+\textbf{Runs 9c to 9e: slow edges.} Run~9b's worst slow-corner path (from
+\sig{cpu.state[0]} to \sig{cpu.a[6]}, +3.09\,ns) spent 19.7 of its 29.6\,ns in 17
+\sig{buf\_1} fanout buffers: \sig{repair\_design} had used 606 of the smallest buffer, whose
+edge at the loads it was given reached 2.49\,ns, past the library's 1.5\,ns table range on 620
+pins. Each run changes one thing in \sig{flow/scan/} and starts again from run~9b's step~34
+(Table~\ref{tab:run9e}):
+\begin{itemize}
+\item \textbf{9c}: \sig{buf\_1} and \sig{clkbuf\_1} banned, so the repair uses \sig{buf\_2}
+(621 of them). The worst path now has 6.1\,ns of buffers and 20.8\,ns of logic.
+\item \textbf{9d}: \sig{repair\_design -slew\_margin 20 -cap\_margin 20}, which repairs
+against 80\,\% of the limits. The 395 remaining warnings come from 59 nets.
+\item \textbf{9e}: the drivers of those 59 nets upsized by one step (\sig{upsize.tcl}): 18 \sig{buf\_2} become \sig{buf\_4}, 14 \sig{nor2\_1} become
+\sig{nor2\_2}, 9 scan flip-flops go from drive 2 to 4, and 17 other gates; one
+\sig{o31ai\_4} has no larger size. Cost: 239\,\textmu m$^2$; legalisation moved cells 3.2\,\textmu m at most.
+\end{itemize}
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+ & 9b & 9c & 9d & 9e \\
+\midrule
+Standard cells & 5\,801 & 5\,815 & 5\,833 & 5\,813 \\
+Setup slack, slow corner (ns) & +3.09 & +4.62 & +4.61 & +4.38 \\
+Slew warnings (pins) & 5\,046 & 521 & 395 & 85 \\
+Worst slew (ns; rule 0.75) & 2.49 & 1.29 & 1.27 & 0.80 \\
+Capacitance / fanout warnings & 62 / 58 & 1 / 58 & 1 / 61 & 1 / 53 \\
+Detailed routing (min) & 5.1 & 3.9 & 3.4 & 3.2 \\
+\bottomrule
+\end{tabular}
+\caption{\label{tab:run9e}Runs~9b to~9e, slow corner. Every run is clean (DRC, LVS, antenna
+0), passes the precheck, 19/19 gate-level tests, the GL scan shift and LEC~4 and~5.}
+\end{table}
+
+Run~9e keeps 85 slew warnings from 11 other drivers (6 \sig{buf\_2}, 5 gates), all at most
+0.80\,ns, inside the library's range; a second upsizing round can push other nets just over,
+as this one did, so run~9e is the stopping point. The fanout warnings are the clock tree (51
+leaf buffers driving 12 to 16 flip-flops against a limit of 10) and 2 fanout buffers with 11
+loads; the one capacitance warning is the clock root buffer (0.24 against 0.20\,pF). Bigger
+cells load the gates in front of them, so run~9e gives back 0.23\,ns of run~9d's margin.
+
 \subsection{Risks}
 \begin{itemize}
-\item \textbf{Area}: resolved. The design fits 3$\times$2 tiles at 56\,\% utilisation; 2$\times$2 would need about 82\,\%.
-\item \textbf{Timing}: met without scan (+2.3\,ns, Section~\ref{sec:run2}); failed with scan in run~3 ($-$5.49\,ns, Section~\ref{sec:run3}); \textbf{resolved} in run~4 with delay synthesis (+13.44\,ns in the slow corner, Section~\ref{sec:run4}). Slew, fanout and capacitance warnings are still open (2\,492 / 76 / 3).
-\item \textbf{Routing time}: run~4 needs 52\,min of detailed routing and repeated antenna repair (Section~\ref{sec:run4}); a less congested layout would make iterations faster.
-\item \textbf{SPI over the I/O pads}: the MISO round trip must fit in 33\,ns at 30\,MHz.
+\item \textbf{Area}: resolved. The design fits 3$\times$2 tiles: 56\,\% utilisation without scan, 70\,\% with scan and delay mapping (run~4).
+\item \textbf{Timing}: met in every corner since run~4 (+13.44\,ns in the slow corner with
+single-bit SPI); +3.27\,ns in run~8 (quad SPI) and +4.38\,ns in the OpenROAD-scan run~9e.
+Run~9e has 85 slew warnings left, all within 0.80\,ns; its fanout and capacitance warnings are
+on the clock tree.
+\item \textbf{Routing}: \textbf{resolved} for quad SPI in run~8 (5\,min of detailed routing) by restructure and a full placement; the plain quad SPI layouts (runs~5--7) did not route (Section~\ref{sec:run58}). The restructure step runs outside LibreLane, so it is a manual step until it becomes a LibreLane custom step.
+\item \textbf{SPI over the I/O pads}: the read-data round trip (SCK pad out, memory clock-to-output, SD pads in) must fit in two clock periods, 66\,ns at 30\,MHz; between transfers CS\# is high for 2 clocks, which meets the flash's 50\,ns deselect time only up to about 40\,MHz.
+\item \textbf{Quad SPI on real parts}: the testbench models follow the W25Q128JV and APS6404L data sheets for \texttt{EBh}, \texttt{38h}, \texttt{50h} and \texttt{31h}, but are not the vendors' models; turnaround and dummy counts are the points to check on a board.
 \item \textbf{Pmod pinout}: checked against the Tiny Tapeout pinout spec and the Pmod README. Matters only on real hardware.
 \item \textbf{In-circuit programming hand-over}: the board must release the bus before releasing reset. Matters only on real hardware.
 \item \textbf{No interrupts or traps}: SYSTEM instructions halt; acceptable for this experiment.
@@ -2562,15 +2883,15 @@ the inputs they drive are still scan-mux shift inputs.
 
 \subsection{Next steps}
 \begin{enumerate}
-\item \emph{Done:} verification environment and RTL tests (18 pass, Section~\ref{sec:verif}).
-\item \emph{Done:} datasheet (\sig{docs/info.md}) and first hardening run in GitHub CI: DRC, LVS, antenna, precheck and gate-level test pass (Section~\ref{sec:run1}).
-\item \emph{Done:} \sig{CLOCK\_PERIOD} 33.3\,ns; setup and hold met in every corner (Section~\ref{sec:run2}).
-\item \emph{Done:} scan chain and ATPG with Fault (Section~\ref{sec:dft}); the chip is now built from the scan netlist.
-\item \emph{Done:} third hardening run with the scan chain: DRC, LVS, precheck and 19/19 gate-level tests pass; setup fails in the slow corner (Section~\ref{sec:run3}).
-\item \emph{Done:} delay-oriented synthesis before Fault: logic delay 26.7 $\rightarrow$ 10.5\,ns in the slow corner (Section~\ref{sec:delaymap}).
-\item \emph{Done:} local flow on the laptop, with precheck and gate-level test (Section~\ref{sec:localflow}).
-\item \emph{Done:} fourth hardening run with the scan chain: timing met in every corner (+13.44\,ns slow corner), DRC, LVS, antenna, precheck and 19/19 gate-level tests pass (Section~\ref{sec:run4}).
-\item Clear the slew, fanout and capacitance warnings.
+\item \emph{Done:} RTL tests (Section~\ref{sec:verif}); Fault scan chain and ATPG
+(Section~\ref{sec:dft}); delay-oriented synthesis, local flow and checks between steps
+(Sections~\ref{sec:delaymap}, \ref{sec:localflow}, \ref{sec:checks}); quad SPI
+(Section~\ref{sec:spi}); clean GDS in run~4 (single-bit SPI) and run~8 (quad SPI,
+Section~\ref{sec:run58}).
+\item \emph{Done (trial):} OpenROAD scan with port rewiring, run~9b: clean, 10\,\% fewer cells than run~8 (Section~\ref{sec:run9}). Scan patterns replayed through the pins of run~9e (Section~\ref{sec:pintest}). Open: LEC~1; then decide whether it replaces Fault's chain in \sig{src/}.
+\item \emph{Done (trial):} setup margin and slow edges, runs~9c--9e: \sig{buf\_1} banned, slew margin, slow drivers upsized; slow-corner slack +4.38\,ns, slew warnings 5\,046 $\rightarrow$ 85 (Section~\ref{sec:run9}).
+\item Turn restructure and full placement into a LibreLane custom step, so a run needs no manual resume.
+\item Clear the remaining warnings: 85 slew pins (11 drivers), and the clock tree's fanout and capacitance (CTS settings).
 \item Clean GDS with DRC, LVS and timing passing: \textbf{end of project}. No shuttle submission.
 \end{enumerate}
 
@@ -2588,14 +2909,19 @@ File & Contents \\
 \sig{src/rv32\_soc\_scan.v} & Generated by \sig{dft/run.sh}: \sig{rv32\_soc} with the scan chain, SKY130 gate netlist; what the chip is built from \\
 \sig{test/rv32\_soc\_scan\_rtl.v} & RTL stand-in for \sig{rv32\_soc\_scan} in RTL simulation (no chain) \\
 \sig{src/rv\_core.v} & Multi-cycle RV32E core (\sig{NUM\_REGS = 16}) \\
-\sig{src/spi\_mem.v} & SPI master for flash and PSRAM \\
+\sig{src/spi\_mem.v} & Quad SPI master for flash and PSRAM, with the boot sequence that sets the flash's QE bit \\
 \sig{src/uart.v} & 8N1 UART transmitter and receiver \\
 \sig{src/config.json} & LibreLane settings \\
 \sig{synth/run.sh} & Local SKY130 synthesis (same steps as CI); \sig{ABC\_SCRIPT=} picks the ABC script \\
 \sig{synth/abc\_area0.abc}, \sig{abc\_delay1.abc} & LibreLane's \sig{AREA 0} (default) and \sig{DELAY 1} ABC scripts; \sig{dft/run.sh} uses \sig{DELAY 1} \\
 \sig{dft/run.sh}, \sig{dft/sky130\_fd\_sc\_hd.yml} & Scan-chain and ATPG flow with Fault; cell config \\
 \sig{flow/harden.sh}, \sig{flow/check.sh} & Local hardening, precheck and gate-level test (Section~\ref{sec:localflow}) \\
-\sig{flow/qor.py} & Per-step quality-of-results report of a run (Section~\ref{sec:qor}) \\
+\sig{flow/lec.sh}, \sig{flow/lec\_prep.py} & Formal equivalence checks LEC 2--5 (Section~\ref{sec:checks}) \\
+\sig{flow/restructure/} & Restructure + full placement step of run~8 (Section~\ref{sec:run58}) \\
+\sig{flow/scan/scan.tcl} & OpenROAD scan with port rewiring, restructure and placement, runs~9--9e (Section~\ref{sec:run9}) \\
+\sig{flow/scan/upsize.tcl} & Upsizes the drivers of slow nets (run~9e) \\
+\sig{flow/scan/write\_netlists.tcl} & Writes the netlists from the final database \\
+\sig{flow/qor.py} & Per-step quality-of-results report of a run (Section~\ref{sec:run4}) \\
 \sig{flow/shim/}, \sig{flow/shim-docker/} & macOS workarounds: native Yosys for YoWASP; magic and KLayout in the LibreLane image \\
 \sig{test/tb.v}, \sig{test/test.py} & Testbench top with SPI memory models; cocotb tests \\
 \sig{test/rvasm.py}, \sig{test/iss.py} & RV32 assembler; reference instruction-set simulator \\
@@ -2634,7 +2960,7 @@ Tile & The unit of silicon area a Tiny Tapeout project rents (about 160\,$\times
 SKY130, SKY130A & SkyWater's open 130\,nm CMOS process and its standard PDK variant. \\
 \sig{sky130\_fd\_sc\_hd} & The SKY130 ``high density'' standard-cell library (fd = foundry, sc = standard cell, hd = high density). \\
 Pmod & Peripheral module: a small add-on board with a standard 12-pin header (Digilent standard). \\
-QSPI & Quad SPI: SPI with four data lines. The Pmod supports it; this chip uses single-bit SPI only. \\
+QSPI & Quad SPI: SPI with four bidirectional data lines, four bits per clock. This chip uses it since revision 0.30 (commands \texttt{EBh}, \texttt{38h}). \\
 RP2350B, RP2040 & Raspberry Pi microcontrollers that manage the Tiny Tapeout demo board (RP2350B on the current ETR board, RP2040 on older boards): they select the project, supply the clock and reset, and bridge the UART to USB. \\
 USB & Universal Serial Bus: the link from the demo board to a PC. \\
 LED & Light-Emitting Diode. \\
@@ -2656,26 +2982,6 @@ LSB / MSB & Least / Most Significant Bit (or Byte). \\
 NOP & No Operation: an instruction with no effect (FENCE is executed as a NOP). \\
 MIPS & Millions of Instructions Per Second (a speed measure, not the MIPS processor). \\
 \midrule
-\multicolumn{2}{@{}l}{\textbf{Instruction mnemonics}}\\[2pt]
-ADD, SUB & Add, subtract. \\
-ADDI & Add immediate. \\
-AND, OR, XOR & Bitwise and, or, exclusive-or; ANDI, ORI, XORI are the immediate forms. \\
-SLT, SLTU & Set if Less Than (signed / Unsigned): rd = 1 if rs1 $<$ rs2, else 0. SLTI, SLTIU are the immediate forms. \\
-SLL, SRL, SRA & Shift Left Logical, Shift Right Logical, Shift Right Arithmetic (copies the sign bit). SLLI, SRLI, SRAI shift by an immediate. \\
-LUI & Load Upper Immediate: rd = imm $\ll$ 12. \\
-AUIPC & Add Upper Immediate to PC: rd = PC + (imm $\ll$ 12). \\
-JAL & Jump And Link: rd = PC + 4, PC = PC + offset. \\
-JALR & Jump And Link Register: rd = PC + 4, PC = (rs1 + imm) with bit 0 cleared. \\
-BEQ, BNE & Branch if EQual / Not Equal. \\
-BLT, BGE & Branch if Less Than / Greater or Equal (signed). \\
-BLTU, BGEU & The unsigned versions of BLT and BGE. \\
-LB, LH, LW & Load Byte, Half-word (16 bits), Word (32 bits), sign-extended. \\
-LBU, LHU & Load Byte / Half-word Unsigned (zero-extended). \\
-SB, SH, SW & Store Byte, Half-word, Word. \\
-FENCE & Memory-ordering instruction; a NOP on this single-core chip. \\
-ECALL, EBREAK & Environment Call and Environment Break (system call, debugger trap). Here they halt the core. \\
-SYSTEM & The opcode class holding ECALL, EBREAK and CSR instructions. \\
-\midrule
 \multicolumn{2}{@{}l}{\textbf{Core microarchitecture}}\\[2pt]
 PC & Program Counter: address of the instruction being executed. \\
 IR & Instruction Register: holds the fetched 32-bit instruction. \\
@@ -2692,8 +2998,10 @@ SCK & SPI Serial ClocK, driven by the chip at clk/2. \\
 MOSI & Master Out, Slave In: data from the chip to the memory. \\
 MISO & Master In, Slave Out: data from the memory to the chip. \\
 CS0, CS1, CS2 & Chip Select lines (active low, \sig{cs\_n}) for flash, PSRAM A and PSRAM B. \\
-SD0--SD3 & Serial Data lines 0--3 of a QSPI memory; SD0 = MOSI, SD1 = MISO here. \\
-WP\#, HOLD\# & Write-Protect and Hold pins of the flash (\# = active low); held high (inactive). \\
+SD0--SD3 & Serial Data lines 0--3 of a QSPI memory; SD0 = MOSI, SD1 = MISO in single-bit SPI. \\
+WP\#, HOLD\# & Write-Protect and Hold pins of the flash (\# = active low), on SD2 and SD3 until QE is set; held high during the boot commands. \\
+QE & Quad Enable: bit 1 of the flash's status register 2; quad commands work only when it is 1. Set by the chip after every reset. \\
+Dummy cycles & SCK cycles between the address and the read data in which nobody drives the data lines, for the bus turnaround. \\
 Mode 0 & SPI clock mode with clock idle low and data sampled on the rising edge (CPOL = 0, CPHA = 0). \\
 Flash & Non-volatile memory that keeps the program without power (SPI NOR flash). \\
 NOR flash & Flash type that can be read at any byte address, suitable for code. \\

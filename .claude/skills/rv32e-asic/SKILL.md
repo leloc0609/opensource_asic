@@ -30,7 +30,7 @@ ciel, Docker, gh): see [tools.md](tools.md).
 
 | Path | What |
 |---|---|
-| `src/project.v` | TT wrapper, pins, scan/test-mode muxing |
+| `src/project.v` | TT wrapper, pins, scan/test-mode muxing, and the reset register `rst_n_q`: kept here, outside Fault's netlist, so the reset stays out of the scan chain. Anything that must stay stable in test mode belongs here |
 | `src/rv32_soc.v` | SoC: core + `spi_mem` + I/O block (GPIO, UART, timer) |
 | `src/rv_core.v`, `spi_mem.v`, `uart.v` | Core, QSPI flash/PSRAM controller, UART |
 | `src/rv32_soc_scan.v` | **Generated** scan netlist from Fault: the one that is hardened (listed in `info.yaml`) |
@@ -42,8 +42,9 @@ ciel, Docker, gh): see [tools.md](tools.md).
 
 Memory map: `mem_addr[31]` = 1 selects I/O; otherwise `spi_mem` with
 `sel = mem_addr[25:24]` (0 flash/CS0, 1 PSRAM A/CS1, 2 PSRAM B/CS2) and a 24-bit
-address. The program lives in the external SPI flash; each fetch is a 64-bit SPI
-frame (128 clocks).
+address. The program lives in the external SPI flash; each fetch is a quad SPI `EBh`
+frame (28 SCK, 58 clocks). After reset `spi_mem` first sets the flash QE bit
+(`50h`, `31h 02h`, 52 clocks). `test/iss.py` must match these cycle counts exactly.
 
 ## Change the RTL
 
@@ -77,7 +78,7 @@ flow/check.sh NAME [precheck|gl]           # rerun the follow-up checks
 ```
 
 It runs LibreLane in Docker, copies `runs/wokwi` to `runs/NAME`, writes
-`runs/NAME/qor.md` (compared with `runs/ci-run3`), then runs the TT precheck and
+`runs/NAME/qor.md` (compared with `runs/local-1`, run 4), then runs the TT precheck and
 the gate-level test (`runs/NAME/checks.txt`). Check before starting:
 
 - Docker Desktop is running with **VirtioFS** and 12 GB of memory. Docker's log

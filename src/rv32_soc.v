@@ -12,19 +12,18 @@
 
 module rv32_soc (
     input  wire       clk,
-    input  wire       rst_n,      // active-low reset (registered below)
+    input  wire       rst_n,      // active-low synchronous reset, already registered in project.v
     input  wire [7:0] ui_in,      // GPIO_IN, ui_in[3] = UART RX
-    input  wire       spi_miso,
+    input  wire [3:0] spi_sd_in,  // quad SPI data SD3..SD0 from the pins
     output wire [7:0] uo,         // {GPIO_OUT[7:5], UART TX, GPIO_OUT[3:0]}
     output wire       spi_sck,
-    output wire       spi_mosi,
-    output wire [2:0] spi_cs_n,
-    output wire       bus_en      // 0 during reset: release the SPI bus
+    output wire [3:0] spi_sd_out, // quad SPI data SD3..SD0 to the pins
+    output wire       spi_sd_oe,  // 1: drive SD0-SD3
+    output wire [2:0] spi_cs_n
 );
 
-  // Register reset so the whole design sees a clean synchronous reset.
-  reg rst_n_q;
-  always @(posedge clk) rst_n_q <= rst_n;
+  // rst_n is registered in project.v, outside the scan chain, so it stays
+  // inactive during scan test (rst_n pin held high).
 
   // ---------------------------------------------------------------------
   // CPU
@@ -35,7 +34,7 @@ module rv32_soc (
 
   rv_core #(.NUM_REGS(16)) cpu (
       .clk      (clk),
-      .rst_n    (rst_n_q),
+      .rst_n    (rst_n),
       .mem_req  (mem_req),
       .mem_we   (mem_we),
       .mem_size (mem_size),
@@ -79,7 +78,7 @@ module rv32_soc (
     gpio_in_meta <= ui_in;
     gpio_in      <= gpio_in_meta;
 
-    if (!rst_n_q) begin
+    if (!rst_n) begin
       gpio_out <= 8'b0;
       uart_div <= 16'd260;
       timer    <= 32'b0;
@@ -93,7 +92,7 @@ module rv32_soc (
 
   uart uart0 (
       .clk     (clk),
-      .rst_n   (rst_n_q),
+      .rst_n   (rst_n),
       .div     (uart_div),
       .tx_start(uart_wr & !uart_tx_busy),
       .tx_data (mem_wdata[7:0]),
@@ -119,14 +118,14 @@ module rv32_soc (
   end
 
   // ---------------------------------------------------------------------
-  // SPI memory
+  // SPI memory (quad SPI)
   // ---------------------------------------------------------------------
   wire [31:0] spi_rdata;
   wire        spi_done;
 
   spi_mem spi (
       .clk     (clk),
-      .rst_n   (rst_n_q),
+      .rst_n   (rst_n),
       .req     (mem_req & !io_sel),
       .we      (mem_we),
       .size    (mem_size),
@@ -135,17 +134,17 @@ module rv32_soc (
       .wdata   (mem_wdata),
       .rdata   (spi_rdata),
       .done    (spi_done),
-      .spi_sck (spi_sck),
-      .spi_mosi(spi_mosi),
-      .spi_miso(spi_miso),
-      .spi_cs_n(spi_cs_n)
+      .spi_sck   (spi_sck),
+      .spi_sd_out(spi_sd_out),
+      .spi_sd_oe (spi_sd_oe),
+      .spi_sd_in (spi_sd_in),
+      .spi_cs_n  (spi_cs_n)
   );
 
   assign mem_done  = io_sel ? (mem_req & !uart_stall) : spi_done;
   assign mem_rdata = io_sel ? io_rdata : spi_rdata;
 
-  assign uo     = {gpio_out[7:5], uart_tx, gpio_out[3:0]};
-  assign bus_en = rst_n_q;
+  assign uo = {gpio_out[7:5], uart_tx, gpio_out[3:0]};
 
   wire _unused = &{halted, gpio_out[4], mem_addr[30:26], mem_addr[1:0], 1'b0};
 

@@ -19,8 +19,10 @@ through FETCH, RS2 and EXEC; rs1 is read in the last FETCH cycle, straight from 
 instruction word arriving from the flash. Helper states handle taken branches, shifts and
 memory accesses. ECALL and EBREAK halt the core until reset.
 
-**Memory.** All memory is external, on a QSPI Pmod used in plain single-bit SPI mode
-(mode 0, SCK = clk/2). The core boots from address 0.
+**Memory.** All memory is external, on a QSPI Pmod used in quad SPI mode
+(mode 0, SCK = clk/2): reads use command `EBh` (4-bit address and data), PSRAM writes
+use `38h`. After every reset the chip first sets the flash's Quad Enable bit (volatile
+status register write, `50h` then `31h 02h`, 52 clocks), then boots from address 0.
 
 | Address | Device |
 |---|---|
@@ -40,15 +42,15 @@ memory accesses. ECALL and EBREAK halt the core until reset.
 | `0x8000_0010` | UART_DIV | RW | clocks per bit; reset value 260 = 115200 baud at 30 MHz |
 | `0x8000_0014` | TIMER | RW | 32-bit counter, +1 every clock |
 
-**Speed.** Most instructions take 132 clocks (about 4.4 µs at 30 MHz), almost all of it
-the 4-byte instruction fetch over SPI. A load or store to PSRAM takes 214/230/262 clocks
-for a byte/half/word.
+**Speed.** Most instructions take 60 clocks (2 µs at 30 MHz), almost all of it
+the 4-byte instruction fetch over quad SPI (58 clocks). A load from memory takes 106/110/118
+clocks and a store to PSRAM 94/98/106 clocks for a byte/half/word.
 
 **Reset.** While `rst_n` is low, all `uio` pins are inputs, so the demo board's
 microcontroller can write the program into the flash in-circuit.
 
-**Scan test.** Every flip-flop is on one 824-bit scan chain (801 internal flip-flops and
-23 boundary-scan cells, inserted with the open-source tool Fault). Holding `ui_in[7]` high
+**Scan test.** Every flip-flop is on one 837-bit scan chain (808 internal flip-flops and
+29 boundary-scan cells, inserted with the open-source tool Fault). Holding `ui_in[7]` high
 while `rst_n` is low puts the chip in test mode until the next reset. In test mode
 `ui_in[6]` enables shifting, `ui_in[5]` is scan in and `uo_out[7]` is scan out, all
 clocked by `clk`. **For normal operation keep `ui_in[7]` low while reset is held.**
@@ -72,5 +74,5 @@ netlist a 19th test shifts a random bit stream through the scan chain.
 ## External hardware
 
 - Tiny Tapeout QSPI Pmod (SPI flash on CS0, two 8 MB PSRAMs on CS1 and CS2), used in
-  single-bit SPI mode.
+  quad SPI mode; SD0–SD3 are bidirectional.
 - Optional: USB serial terminal through the demo board for the UART.

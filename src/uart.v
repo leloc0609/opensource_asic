@@ -74,6 +74,7 @@ module uart (
     if (!rst_n) begin
       rx_bits  <= 4'd0;
       rx_valid <= 1'b0;
+      rx_cnt   <= 16'd0;   // not needed by the logic, but keeps X out of gate-level sims
     end else begin
       if (rx_clear) rx_valid <= 1'b0;
 

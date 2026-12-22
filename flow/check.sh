@@ -34,6 +34,18 @@ CIEL="$HOME/.ciel"
 [ -f "$RUN/final/gds/$TOP.gds" ] || { echo "no GDS in $RUN/final/gds"; exit 1; }
 
 # 1. tt_submission
+# pdk.json is written by tt_tool --harden only; a run made with harden.sh --to/--from
+# (LibreLane called directly) has none, so derive it from LibreLane's resolved config.
+if [ ! -f "$RUN/pdk.json" ]; then
+  python3 - "$RUN" <<'EOF'
+import json, os, sys
+run = sys.argv[1]; c = json.load(open(f"{run}/resolved.json"))
+json.dump({"FLOW_NAME": "LibreLane", "FLOW_VERSION": "3.0.17", "PDK": c["PDK"],
+           "PDK_SOURCE": "open_pdks", "PDK_VERSION": os.path.basename(c["PDK_ROOT"].rstrip("/"))},
+          open(f"{run}/pdk.json", "w"), indent=2)
+EOF
+  echo "pdk.json was missing: written from resolved.json"
+fi
 SUB="$RUN/tt_submission"
 rm -rf "$SUB"; mkdir -p "$SUB"
 cp "$RUN/final/gds/$TOP.gds" "$RUN/final/lef/$TOP.lef" "$RUN/pdk.json" "$SUB/"

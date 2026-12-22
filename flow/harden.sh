@@ -38,15 +38,18 @@ python tt/tt_tool.py --create-user-config --pdk sky130A
 if [ $# -eq 0 ]; then
   python tt/tt_tool.py --harden --pdk sky130A
 else
-  # same command tt_tool builds, plus the extra options
-  python -m librelane --dockerized --docker-no-tty --run-tag wokwi --force-run-dir runs/wokwi \
+  # same command tt_tool builds, plus the extra options. A new (not --from)
+  # run starts from an empty runs/wokwi: LibreLane numbers its steps after any
+  # folders already there, so old steps would mix with the new run's.
+  if [[ " $* " != *" --from "* ]]; then rm -rf runs/wokwi; mkdir -p runs/wokwi; fi
+  python -m librelane --docker-no-tty --dockerized --run-tag wokwi --force-run-dir runs/wokwi \
     src/config_merged.json "$@"
 fi
 echo "LibreLane finished in $(( ($(date +%s) - start) / 60 )) min"
 
 rm -rf "runs/$NAME"
 cp -R runs/wokwi "runs/$NAME"
-python3 flow/qor.py "runs/$NAME" --compare runs/ci-run3 --md "runs/$NAME/qor.md" || true
+python3 flow/qor.py "runs/$NAME" --compare runs/local-1 --md "runs/$NAME/qor.md" || true
 echo "Run copied to runs/$NAME; report in runs/$NAME/qor.md"
 
 # The CI's two follow-up jobs: Tiny Tapeout precheck and gate-level test.

@@ -11,7 +11,8 @@ models only (so the tests also run on the gate-level netlist):
   * registers x1-x14, dumped by the program into PSRAM B (see dump())
   * every PSRAM byte the ISS wrote
   * the clock cycle at which every SPI transaction starts and which chip
-    select it uses (this checks the cycle counts of design doc Table 9)
+    select it uses (this checks the cycle counts of the design doc's
+    performance table, including the two boot commands)
   * GPIO outputs, UART bytes sent, and memory-model protocol errors.
 """
 
@@ -175,6 +176,8 @@ async def run_program(dut, src, *, psram_a=None, psram_b=None, ui_in=0x08,
         e = int(getattr(dut, m).errors.value)
         if e:
             errors.append(f"{m}: {e} SPI protocol errors")
+    if int(dut.flash.qe.value) != 1:
+        errors.append("flash QE bit not set by the boot sequence")
 
     dut._log.info(f"{name}: {ref.instret} instructions, {ref.cycle} cycles, "
                   f"{len(h.spi)} SPI transfers, {len(errors)} mismatches")
@@ -205,7 +208,7 @@ def rand_bytes(rng, base, n):
 # ---------------------------------------------------------------------------
 @cocotb.test()
 async def test_reset_releases_bus(dut):
-    """uio pins are inputs during reset, SPI outputs after; reset restarts at 0."""
+    """uio pins are inputs during reset; boot sets QE; SD0-SD3 turn around; reset restarts at 0."""
     src = f"""
         li x1, {IO:#x}
         li x2, 0x5A
@@ -219,9 +222,19 @@ async def test_reset_releases_bus(dut):
     await ClockCycles(dut.clk, 3)
     assert int(dut.uio_oe.value) == 0x00, "uio must be inputs during reset"
     dut.rst_n.value = 1
-    await ClockCycles(dut.clk, 3)
-    assert int(dut.uio_oe.value) == 0xFB, f"uio_oe = {int(dut.uio_oe.value):#04x}, want 0xFB"
+    # boot command to the flash (single-bit): the chip drives SD0-SD3,
+    # SD2/SD3 (WP#/HOLD# until QE is set) high
+    await FallingEdge(dut.cs0_n)
+    await ClockCycles(dut.clk, 1)
+    assert int(dut.uio_oe.value) == 0xFF, f"uio_oe = {int(dut.uio_oe.value):#04x}, want 0xFF"
     assert (int(dut.uio_out.value) >> 4) & 3 == 3, "SD2/SD3 (WP#/HOLD#) must be driven high"
+    # first quad read: after the mode byte the chip releases SD0-SD3
+    for _ in range(300):
+        await ClockCycles(dut.clk, 1)
+        if int(dut.flash.cmd.value) == 0xEB and int(dut.uio_oe.value) != 0xFF:
+            break
+    assert int(dut.uio_oe.value) == 0xC9, f"uio_oe = {int(dut.uio_oe.value):#04x}, want 0xC9"
+    assert int(dut.flash.qe.value) == 1, "boot must set the flash's QE bit"
     await ClockCycles(dut.clk, 2000)
     assert int(dut.uo_out.value) & 0xEF == 0x4A, "program should have set GPIO_OUT"
     # reset in the middle of a transfer
@@ -619,7 +632,9 @@ async def test_random_long(dut):
 # --------------------------------------------------------------------------
 # DFT: scan chain (netlist runs only: GATES=dft, synth or yes; the RTL has no chain)
 
-SCAN_LEN = 824   # 801 internal flip-flops + 23 boundary-scan cells
+# 808 internal flip-flops + 29 boundary-scan cells (12 in, 17 out). Override with
+# SCAN_LEN for a netlist with another chain (run 9, OpenROAD scan: 829).
+SCAN_LEN = int(os.environ.get("SCAN_LEN", "837"))
 
 
 @cocotb.test(skip=os.environ.get("GATES") not in ("dft", "synth", "yes"))  # netlists only
@@ -652,5 +667,9 @@ async def test_scan_shift(dut):
     # scan out must replay scan in, delayed by exactly one clock per scan cell
     n = 2 * SCAN_LEN
     delays = [d for d in range(1, 2 * SCAN_LEN) if seen[d:d + n] == want[:n]]
+    if delays != [SCAN_LEN]:
+        tail = "".join(seen[-60:])
+        dut._log.error(f"scan out: {seen.count('0')} zeros, {seen.count('1')} ones, "
+                       f"{len(seen) - seen.count('0') - seen.count('1')} X/Z; last 60: {tail}")
     assert delays == [SCAN_LEN], f"scan delay {delays}, want [{SCAN_LEN}]"
     dut._log.info(f"scan chain: {SCAN_LEN} cells, {n} bits replayed on scan out")
