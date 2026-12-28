@@ -22,8 +22,8 @@ ciel, Docker, gh): see [tools.md](tools.md).
 - **Commit and push only when the user asks.** Stage files by name; never
   `git add -A` (the working tree often holds local-only edits, such as Surfer
   markers in `test/demo.sucl` and extra logging in `test/demo.py`).
-- **Every push starts the CI `gds` workflow** (a 3-hour run). Say so before
-  pushing. Hardening is done locally; don't change the workflows unless asked.
+- **Every push starts the CI `gds` workflow** (a 3-hour run) unless the head commit
+  message contains `[skip ci]`. Say so before pushing. Hardening is done locally; don't change the workflows unless asked.
 - **After a design change**, keep the docs in sync (see "Design document").
 
 ## Source map
@@ -58,7 +58,7 @@ frame (28 SCK, 58 clocks). After reset `spi_mem` first sets the flash QE bit
    One test: `COCOTB_TEST_FILTER=test_alu`.
 4. **Regenerate the scan netlist**: `./dft/run.sh` (about 5 min; `ATPG=0` for
    about 30 s), then `cd test && PATH=../.venv/bin:$PATH make -B GATES=dft`
-   (about 9 min). Commit the new `src/rv32_soc_scan.v`, or the chip is built from
+   (about 1 min). Commit the new `src/rv32_soc_scan.v`, or the chip is built from
    the old logic.
 5. Synthesis check: `./synth/run.sh` (cells, area, slow-corner logic depth). See
    `synth/README.md`.
@@ -91,8 +91,24 @@ Detailed routing is most of the run time. Report results as: setup slack (slow
 and typical corners), hold slack, DRC/LVS/antenna counts, precheck, GL test
 count, cells, utilisation, wire length, and slew/cap/fanout warnings.
 
-Reference, run `local-1` (commit aeac62f): slow-corner setup +13.44 ns, hold
-+0.11 ns, DRC/LVS/antenna 0, precheck pass, GL 19/19, 7,327 cells, 70 %.
+Run only one detailed routing at a time: it uses every core.
+
+The plain flow no longer routes the quad SPI design (run 6 stopped near 7,200
+violations). Both working flows stop LibreLane after step 34, rewrite the placed design
+in the LibreLane image, and resume from the clock tree with `--from OpenROAD.CTS
+--with-initial-state <step 34>/state_out.json` (then check that `35-*/state_in.json`
+names the right step 34):
+
+| Flow | Custom step | Best run |
+|---|---|---|
+| A: Fault chain (`src/`, CI) | `flow/restructure/` | run 8: 6,418 cells, 64 %, setup ss +3.27 ns |
+| B: OpenROAD scan (trial) | `flow/scan/scan.tcl` STAGE 1 and 2, `upsize.tcl`, `write_netlists.tcl` | run 9e: 5,813 cells, 58 %, setup ss +4.38 ns |
+
+Both: hold +0.06 ns, DRC/LVS/antenna 0, precheck pass, GL 19/19. Between steps, prove
+the netlists equivalent with `flow/lec.sh scan|synth|place|pair|route`. Design document:
+"Run 9" and "Checks between steps".
+
+Older reference, run `local-1` (run 4, single-bit SPI): setup ss +13.44 ns, 7,327 cells, 70 %.
 
 ## Demo and waveforms
 
